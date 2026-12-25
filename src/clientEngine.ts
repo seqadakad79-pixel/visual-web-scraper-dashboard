@@ -76,7 +76,7 @@ interface ProxyRoute {
   name: string; wrap: (u: string) => string; json?: boolean;
   // 'markdown' routes return reader markdown (r.jina.ai / markdown.new),
   // converted to synthetic HTML below so extraction/discovery work as-is.
-  kind?: 'html' | 'markdown'; headers?: Record<string, string>;
+  kind?: 'html' | 'markdown'; headers?: Record<string, string>; timeoutMs?: number; init?: RequestInit;
 }
 const PROXIES: ProxyRoute[] = [
   { name: 'direct', wrap: (u) => u },
@@ -180,7 +180,7 @@ export async function fetchHtml(
   let host = '';
   try { host = new URL(url).host; } catch { /* keep empty */ }
   const backendBase = (opts.backendBase ?? DEFAULT_BACKEND_BASE).replace(/\/$/, '');
-  const own: ProxyRoute[] = backendBase ? [{ name: 'Own backend', wrap: (u) => buildBackendFetchUrl(backendBase, u) }] : [];
+  const own: ProxyRoute[] = backendBase ? [{ name: 'DesiPornVideo API', timeoutMs: 35000, headers: { 'X-Scraper-Client': 'visual-web-scraper-dashboard' }, init: { mode: 'cors', credentials: 'omit', cache: 'no-store' }, wrap: (u) => buildBackendFetchUrl(backendBase, u) }] : [];
   const allRoutes = opts.backendOnly ? own : [...own, ...PROXIES];
   const preferred = preferredProxy.get(host);
   const ordered = preferred && !opts.backendOnly
@@ -193,10 +193,11 @@ export async function fetchHtml(
     for (const proxy of routes) {
       try {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        const routeTimeout = proxy.timeoutMs ?? timeoutMs;
+        const timer = setTimeout(() => ctrl.abort(), routeTimeout);
         let text: string;
         try {
-          const res = await fetchImpl(proxy.wrap(url), { signal: ctrl.signal, headers: proxy.headers });
+          const res = await fetchImpl(proxy.wrap(url), { ...proxy.init, signal: ctrl.signal, headers: proxy.headers });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           text = await res.text();
         } finally { clearTimeout(timer); }
@@ -239,7 +240,10 @@ export async function fetchHtml(
         if (host && proxy.kind !== 'markdown') preferredProxy.set(host, proxy.name);
         return { html: text, via: round > 0 ? `${proxy.name} (retry ${round})` : proxy.name };
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
+        let msg = e instanceof Error ? e.message : String(e);
+        if (e instanceof Error && e.name === 'AbortError') msg = `timeout after ${Math.round((proxy.timeoutMs ?? timeoutMs) / 1000)}s`;
+        else if (/failed to fetch/i.test(msg)) msg = 'network/CORS blocked (no response from backend)';
+        e = new Error(msg);
         errors.push(`${proxy.name}: ${msg}`);
         // Only retry routes that failed transiently (rate-limit, 5xx, abort,
         // network, empty/challenge) — a hard 401/403 route stays dead.

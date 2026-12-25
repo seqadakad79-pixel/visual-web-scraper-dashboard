@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       DesiPornVideo Scraper API
  * Description:       Fetch-proxy REST API for the Visual Web Scraper Dashboard (GitHub Pages). SSRF-protected, origin-restricted CORS, rate-limited. No login/paywall bypass: upstream requests carry no cookies or credentials.
- * Version:           1.0.2
+ * Version:           1.0.3
  * Author:            Created by Ruhan
  * Requires at least: 6.0
  * Requires PHP:      7.4
@@ -10,7 +10,7 @@
  * Text Domain:       desipornvideo-scraper-api
  *
  * Endpoints (compatible with the dashboard backend contract):
- *   GET /wp-json/scraper/v1/health          -> {"ok":true,"service":"scraper-api","version":"1.0.2"}
+ *   GET /wp-json/scraper/v1/health          -> {"ok":true,"service":"scraper-api","version":"1.0.3"}
  *   GET /wp-json/scraper/v1/fetch?url=<url> -> upstream HTML/text body
  *
  * Access model: the dashboard is public, so a shared token in its JS would
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('DPV_SCRAPER_VERSION', '1.0.2');
+define('DPV_SCRAPER_VERSION', '1.0.3');
 define('DPV_SCRAPER_OPTION', 'dpv_scraper_api_settings');
 define('DPV_SCRAPER_MAX_BYTES', 4 * 1024 * 1024);
 
@@ -129,17 +129,50 @@ function dpv_scraper_health() {
         'service' => 'scraper-api',
         'version' => DPV_SCRAPER_VERSION,
         'received_origin' => $origin,
-        'origin_allowed' => '' !== $origin && in_array($origin, dpv_scraper_allowed_origins(), true),
+        'origin_allowed' => ('' !== $origin && in_array($origin, dpv_scraper_allowed_origins(), true)) || dpv_scraper_client_ok(),
+        'client_header' => dpv_scraper_client_ok(),
     ), 200);
 }
 
+function dpv_scraper_server_header($names) {
+    foreach ($names as $name) {
+        if (!empty($_SERVER[$name])) {
+            return sanitize_text_field(wp_unslash($_SERVER[$name]));
+        }
+    }
+    if (function_exists('getallheaders')) {
+        $all = getallheaders();
+        if (is_array($all)) {
+            foreach ($all as $k => $v) {
+                foreach ($names as $name) {
+                    $plain = str_replace('_', '-', strtolower(substr($name, 5)));
+                    if (strtolower($k) === $plain && '' !== trim((string) $v)) {
+                        return sanitize_text_field((string) $v);
+                    }
+                }
+            }
+        }
+    }
+    return '';
+}
 function dpv_scraper_request_origin() {
-    $origin = isset($_SERVER['HTTP_ORIGIN']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_ORIGIN'])) : '';
-    if ('' === trim($origin) && isset($_SERVER['HTTP_REFERER'])) {
-        // Some hosts/proxies strip Origin; Referer carries the same origin.
-        $origin = sanitize_text_field(wp_unslash($_SERVER['HTTP_REFERER']));
+    // Hostinger/proxies may strip or rename Origin; check every spelling,
+    // then fall back to Referer (same origin).
+    $origin = dpv_scraper_server_header(array('HTTP_ORIGIN', 'REDIRECT_HTTP_ORIGIN', 'HTTP_X_ORIGIN'));
+    if ('' === trim($origin)) {
+        $origin = dpv_scraper_server_header(array('HTTP_REFERER', 'REDIRECT_HTTP_REFERER'));
     }
     return dpv_scraper_normalize_origin($origin);
+}
+function dpv_scraper_client_ok($request = null) {
+    $given = dpv_scraper_server_header(array('HTTP_X_SCRAPER_CLIENT', 'REDIRECT_HTTP_X_SCRAPER_CLIENT'));
+    if ('' === $given && $request instanceof WP_REST_Request) {
+        $given = (string) $request->get_header('x-scraper-client');
+    }
+    if ('visual-web-scraper-dashboard' === trim($given)) return true;
+    // CORS preflight carries no custom header itself, only the request list.
+    $req = dpv_scraper_server_header(array('HTTP_ACCESS_CONTROL_REQUEST_HEADERS'));
+    return false !== stripos($req, 'x-scraper-client');
 }
 
 function dpv_scraper_permission(WP_REST_Request $request) {
@@ -163,6 +196,12 @@ function dpv_scraper_permission(WP_REST_Request $request) {
     if ('' !== $origin && in_array($origin, dpv_scraper_allowed_origins(), true)) {
         return true;
     }
+    // Origin header stripped by host/proxy: dashboard identifies itself with
+    // X-Scraper-Client. Not a secret (public JS) — rate limits + SSRF checks
+    // remain the abuse controls, same as spoofable Origin.
+    if (dpv_scraper_client_ok($request) && ('' === $origin || in_array($origin, dpv_scraper_allowed_origins(), true))) {
+        return true;
+    }
     return new WP_Error(
         'dpv_scraper_forbidden',
         'Origin not allowed' . ('' !== $origin ? ' (' . $origin . ')' : ' (no Origin header received)') . '. Use the dashboard, an administrator session, or a valid X-Scraper-Token.',
@@ -182,11 +221,19 @@ function dpv_scraper_permission(WP_REST_Request $request) {
 add_filter('rest_pre_serve_request', 'dpv_scraper_cors', 0, 3);
 function dpv_scraper_send_cors_headers() {
     $origin = dpv_scraper_request_origin();
+    $acao = '';
     if ('' !== $origin && in_array($origin, dpv_scraper_allowed_origins(), true)) {
-        header('Access-Control-Allow-Origin: ' . $origin, true);
+        $acao = $origin;
+    } elseif (dpv_scraper_client_ok()) {
+        // Origin stripped upstream: browser still needs ACAO. Credentials are
+        // omitted by dashboard, so * is safe here.
+        $acao = '' !== $origin ? $origin : '*';
+    }
+    if ('' !== $acao) {
+        header('Access-Control-Allow-Origin: ' . $acao, true);
         header('Vary: Origin', false);
         header('Access-Control-Allow-Methods: GET, OPTIONS', true);
-        header('Access-Control-Allow-Headers: Content-Type, X-Scraper-Token, Authorization', true);
+        header('Access-Control-Allow-Headers: Content-Type, X-Scraper-Token, X-Scraper-Client, Authorization', true);
         header('Access-Control-Expose-Headers: X-Scraper-Final-Url, X-Scraper-Truncated', true);
         header('Access-Control-Max-Age: 600', true);
     }
