@@ -17,6 +17,7 @@ export interface ClientConfig {
   // pages have their own separate budget and never consume it.
   maxPages: number; maxDiscoveryPages?: number; maxDepth: number; concurrency: number; delayMs: number;
   sameHostOnly: boolean; respectRobots: boolean; includeSeeds: boolean;
+  backendBase?: string; backendOnly?: boolean;
 }
 
 const clean = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim();
@@ -141,7 +142,8 @@ export const PROXY_NAMES = PROXIES.map((p) => p.name);
 // public proxies are flaky per-target, so this avoids re-trying dead routes.
 const preferredProxy = new Map<string, string>();
 
-export interface FetchOptions { retries?: number; backoffMs?: number }
+export interface FetchOptions { retries?: number; backoffMs?: number; backendBase?: string; backendOnly?: boolean }
+export const DEFAULT_BACKEND_BASE = 'https://dangerguard.infinityfreeapp.com/scraper-api';
 const TRANSIENT = /HTTP (408|425|429|5\d\d)|abort|timeout|timed out|failed to fetch|network|empty\/tiny|challenge/i;
 
 export async function fetchHtml(
@@ -154,10 +156,13 @@ export async function fetchHtml(
   const backoffMs = opts.backoffMs ?? 900;
   let host = '';
   try { host = new URL(url).host; } catch { /* keep empty */ }
+  const backendBase = (opts.backendBase ?? DEFAULT_BACKEND_BASE).replace(/\/$/, '');
+  const own: ProxyRoute[] = backendBase ? [{ name: 'Own PHP backend', wrap: (u) => `${backendBase}/index.php?action=fetch&url=${encodeURIComponent(u)}` }] : [];
+  const allRoutes = opts.backendOnly ? own : [...own, ...PROXIES];
   const preferred = preferredProxy.get(host);
-  const ordered = preferred
-    ? [...PROXIES.filter((p) => p.name === preferred), ...PROXIES.filter((p) => p.name !== preferred)]
-    : PROXIES;
+  const ordered = preferred && !opts.backendOnly
+    ? [...allRoutes.filter((p) => p.name === preferred), ...allRoutes.filter((p) => p.name !== preferred)]
+    : allRoutes;
   const errors: string[] = [];
   let routes = ordered;
   for (let round = 0; round <= retries; round++) {
@@ -407,9 +412,9 @@ export function discoverLinksClient(html: string, pageUrl: string): string[] {
 }
 
 // ---------- robots.txt (simple * agent rules) ----------
-async function loadRobots(origin: string, fetchImpl: FetchImpl): Promise<string[]> {
+async function loadRobots(origin: string, fetchImpl: FetchImpl, opts: FetchOptions = {}): Promise<string[]> {
   try {
-    const { html } = await fetchHtml(`${origin}/robots.txt`, fetchImpl, 8000);
+    const { html } = await fetchHtml(`${origin}/robots.txt`, fetchImpl, 8000, opts);
     const disallow: string[] = [];
     let applies = false;
     for (const line of html.split(/\r?\n/)) {
@@ -550,7 +555,7 @@ export function crawlClient(
     for (const origin of new Set(seeds.map((s) => new URL(s).origin))) {
       if (stopped) break;
       if (config.respectRobots) {
-        if (!robotsCache.has(origin)) robotsCache.set(origin, await loadRobots(origin, fetchImpl));
+        if (!robotsCache.has(origin)) robotsCache.set(origin, await loadRobots(origin, fetchImpl, config));
         const dis = robotsCache.get(origin) || [];
         if (dis.some((d) => '/wp-json'.startsWith(d) && d.length > 1) && dis.some((d) => '/sitemap.xml'.startsWith(d) && d.length > 1)) {
           log('warn', 'WordPress/sitemap discovery skipped by robots.txt', origin);
@@ -589,13 +594,13 @@ export function crawlClient(
     const processOne = async (item: Item) => {
       if (config.respectRobots) {
         const origin = new URL(item.url).origin;
-        if (!robotsCache.has(origin)) robotsCache.set(origin, await loadRobots(origin, fetchImpl));
+        if (!robotsCache.has(origin)) robotsCache.set(origin, await loadRobots(origin, fetchImpl, config));
         const path = new URL(item.url).pathname;
         if ((robotsCache.get(origin) || []).some((d) => path.startsWith(d))) {
           log('warn', 'Skipped by robots.txt', item.url); return;
         }
       }
-      const { html, via } = await fetchHtml(item.url, fetchImpl);
+      const { html, via } = await fetchHtml(item.url, fetchImpl, 20000, config);
       job.visited++;
       if (item.extract) {
         job.matched++;
@@ -674,9 +679,9 @@ export function crawlClient(
   return { job, stop: () => { stopped = true; }, done };
 }
 
-export async function previewClient(url: string, fields: FieldRule[], fetchImpl: FetchImpl = fetch): Promise<{ url: string; row: Row; via: string }> {
+export async function previewClient(url: string, fields: FieldRule[], fetchImpl: FetchImpl = fetch, opts: FetchOptions = {}): Promise<{ url: string; row: Row; via: string }> {
   const normalized = normalizeUrl(/^https?:\/\//i.test(url) ? url : `https://${url}`);
   if (!normalized) throw new Error('Invalid URL');
-  const { html, via } = await fetchHtml(normalized, fetchImpl);
+  const { html, via } = await fetchHtml(normalized, fetchImpl, 20000, opts);
   return { url: normalized, row: extractRowClient(html, normalized, fields), via };
 }

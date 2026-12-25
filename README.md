@@ -116,3 +116,6 @@ npm run build   # typecheck + frontend + backend build
 ```
 
 Created by Ruhan
+
+## Live PHP backend
+`backend-php/scraper-api/index.php` is a fetch-proxy backend (SSRF protection, rate limit 600/hr/IP, CORS). Deploy the `scraper-api` folder to InfinityFree `htdocs/scraper-api/` (separate from Danger Guard). Dashboard defaults Backend API base to `https://dangerguard.infinityfreeapp.com/scraper-api`; Auto mode tries it first, Backend mode uses it only. Health: `/scraper-api/index.php?action=health`.

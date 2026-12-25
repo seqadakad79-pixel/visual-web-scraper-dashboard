@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { crawlClient, previewClient, type CrawlHandle } from './clientEngine';
+import { crawlClient, previewClient, DEFAULT_BACKEND_BASE, type CrawlHandle } from './clientEngine';
 
 type ExtractType = 'css' | 'xpath' | 'regex' | 'jsonld' | 'meta' | 'og' | 'attribute' | 'jsvar';
 interface FieldRule { id: string; name: string; type: ExtractType; expression: string; attribute?: string; multiple?: boolean; separator?: string; regexGroup?: number; regexFlags?: string }
@@ -31,7 +31,7 @@ const DEFAULT_FIELDS: FieldRule[] = [
 ];
 
 export default function App() {
-  const [apiBase, setApiBase] = useState(localStorage.getItem('apiBase') || '');
+  const [apiBase, setApiBase] = useState(localStorage.getItem('apiBase') || DEFAULT_BACKEND_BASE);
   const [seeds, setSeeds] = useState('');
   const [patterns, setPatterns] = useState('/movie\n/video\n/watch');
   const [fields, setFields] = useState<FieldRule[]>(DEFAULT_FIELDS);
@@ -55,15 +55,16 @@ export default function App() {
   const esRef = useRef<EventSource | null>(null);
   const clientRef = useRef<CrawlHandle | null>(null);
   const [runMode, setRunMode] = useState<'auto' | 'browser' | 'backend'>('auto');
-  const browserMode = runMode === 'browser' || (runMode === 'auto' && !apiBase.trim() && !/^(localhost|127\.)/.test(location.hostname));
+  const browserMode = true;
+  const backendOnly = runMode === 'backend';
 
   const api = (path: string) => `${apiBase.replace(/\/$/, '')}${path}`;
   const config = useMemo(() => ({
     seeds: seeds.split('\n').map((s) => s.trim()).filter(Boolean),
     urlPatterns: patterns.split('\n').map((s) => s.trim()).filter(Boolean),
     fields, mode, maxPages, maxDiscoveryPages: maxDiscoveryPages > 0 ? maxDiscoveryPages : undefined, maxDepth, concurrency, delayMs,
-    sameHostOnly: sameHost, respectRobots: robots, includeSeeds,
-  }), [seeds, patterns, fields, mode, maxPages, maxDiscoveryPages, maxDepth, concurrency, delayMs, sameHost, robots, includeSeeds]);
+    sameHostOnly: sameHost, respectRobots: robots, includeSeeds, backendBase: apiBase, backendOnly,
+  }), [seeds, patterns, fields, mode, maxPages, maxDiscoveryPages, maxDepth, concurrency, delayMs, sameHost, robots, includeSeeds, apiBase, backendOnly]);
 
   useEffect(() => { localStorage.setItem('apiBase', apiBase); }, [apiBase]);
   useEffect(() => {
@@ -95,7 +96,7 @@ export default function App() {
     } catch { /* storage full */ }
   };
   const startClientCrawl = (cfg = config) => {
-    setBusy(true); setNotice('Browser mode: crawling via CORS proxy + Jina/markdown reader fallbacks, with WordPress/sitemap discovery (no backend needed). Public proxies can be slow/down — failed pages can be retried.'); setRows([]);
+    setBusy(true); setNotice(backendOnly ? 'Backend mode: fetching through your live PHP backend (SSRF-protected, rate-limited).' : 'Auto mode: own PHP backend first, then public proxy fallbacks.'); setRows([]);
     const handle = crawlClient(cfg, (j) => { setJob(j as Job); setRows(j.rows); });
     clientRef.current = handle;
     handle.done.then((j) => { setBusy(false); applyJob(j as Job); saveHistoryLocal(j as Job); });
@@ -130,7 +131,7 @@ export default function App() {
     if (!url) return setNotice('Enter a seed URL first for preview.');
     if (browserMode) {
       setBusy(true);
-      try { const j = await previewClient(url, fields); setRows([j.row]); setNotice(`Preview extracted from ${j.url} via ${j.via}`); }
+      try { const j = await previewClient(url, fields, fetch, { backendBase: apiBase, backendOnly }); setRows([j.row]); setNotice(`Preview extracted from ${j.url} via ${j.via}`); }
       catch (e) { setNotice(e instanceof Error ? e.message : String(e)); }
       setBusy(false); return;
     }
@@ -223,13 +224,13 @@ export default function App() {
           <div className="w-72 grid gap-2">
             <div><label>Run mode</label>
               <select value={runMode} onChange={(e) => setRunMode(e.target.value as never)}>
-                <option value="auto">Auto (Pages = Browser mode)</option>
+                <option value="auto">Auto (own backend + fallbacks)</option>
                 <option value="browser">Browser mode — no backend (CORS proxy)</option>
-                <option value="backend">Backend server (Crawlee/Playwright)</option>
+                <option value="backend">Live PHP backend only</option>
               </select></div>
             <div><label>Backend API base (only for Backend mode)</label>
               <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} placeholder="https://your-server.example.com" /></div>
-            <p className="text-xs text-emerald-300">{browserMode ? '● Browser mode active — works live here, nothing to install. URLs go through public CORS proxies; do not scrape private/logged-in pages.' : '● Backend mode — server must be running at the API base.'}</p>
+            <p className="text-xs text-emerald-300">{backendOnly ? '● Live PHP backend mode — fetch proxy with SSRF protection + rate limit.' : '● Auto mode — own PHP backend first, public fallbacks after. Do not scrape private/logged-in pages.'}</p>
           </div>
         </div>
       </header>
