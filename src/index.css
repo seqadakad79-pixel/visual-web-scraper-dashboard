@@ -1,0 +1,9 @@
+@import "tailwindcss";
+body { @apply bg-slate-950 text-slate-100 antialiased; }
+input, select, textarea { @apply bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm w-full outline-none focus:border-cyan-400; }
+label { @apply text-xs font-semibold uppercase tracking-wide text-slate-400; }
+.btn { @apply inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition disabled:opacity-40; }
+.btn-primary { @apply bg-cyan-500 text-slate-950 hover:bg-cyan-400; }
+.btn-ghost { @apply bg-slate-800 hover:bg-slate-700 text-slate-100; }
+.btn-danger { @apply bg-rose-600 hover:bg-rose-500 text-white; }
+.card { @apply bg-slate-900/70 border border-slate-800 rounded-2xl p-5 shadow-xl; }

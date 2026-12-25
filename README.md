@@ -1,0 +1,88 @@
+# Visual Web Scraper Dashboard
+
+Production-ready visual web scraper: crawl one or many websites, auto-discover
+URLs matching `/movie`, `/video`, `/watch` or any custom URL/Regex pattern,
+open every matched page and extract structured data — then preview, edit and
+export to **CSV, XLSX or JSON**.
+
+**Stack:** React + TypeScript + Tailwind CSS (frontend) · Node.js + Express +
+Crawlee + Playwright + Cheerio (backend).
+
+> Only scrape websites you own or have permission to scrape. The crawler
+> respects `robots.txt` by default and never bypasses logins, paywalls or
+> bot protection.
+
+## Features
+
+- **Crawl** one or multiple seed websites; same-host or cross-host; max
+  pages/depth, concurrency, per-page delay (efficient large-site crawling with
+  Crawlee request queues + duplicate-URL skipping).
+- **URL discovery** by substring or Regex patterns (one per line).
+- **Extraction methods** (unlimited editable fields, no code change):
+  CSS Selector, XPath, Regex (with capture group), JSON-LD path, Meta Tags,
+  Open Graph, HTML Attributes, JavaScript Variables.
+- Built-in fields: Title, Video URL, Thumbnail URL, Description, Tags,
+  Model Name, Category, Duration, Views, Upload Date — plus unlimited custom
+  fields. Multiple values (Tags/Models/Categories/Actors/Images) are
+  de-duplicated and combined into one CSV field with your separator.
+- Custom Regex example:
+  `https:\/\/cdn\d+\.servisehost\.com\/[^"'\s,]+_720p\.mp4`
+- **Preview** a single page before crawling; **edit** extracted rows inline.
+- **Export** CSV / XLSX / JSON with column choose, rename, reorder and hide.
+- **Templates** per website (save/load/delete), **crawl history**,
+  live **progress + logs** (SSE), error list and **retry failed pages**.
+- Engines: Cheerio (fast, static HTML) or Playwright (JavaScript-rendered).
+
+## Run locally
+
+```bash
+npm install
+npx playwright install chromium   # only needed for Playwright engine
+npm run dev                       # API :8787 + UI :5173
+```
+
+Open http://localhost:5173
+
+## Production (single server)
+
+```bash
+npm install
+npx playwright install --with-deps chromium
+npm run build
+PORT=8787 npm start              # serves API + built frontend
+```
+
+Deploy the backend anywhere Node 20+ runs (VPS, Render, Railway, Fly.io…).
+Set `DATA_DIR` to a persistent folder for templates/history if needed.
+
+## GitHub Pages (frontend only)
+
+The static frontend can be hosted on GitHub Pages; crawling still needs the
+backend server above. In the dashboard header, set **Backend API base** to
+your deployed server URL.
+
+```bash
+npm run build:pages   # outputs docs/ for Pages (branch main, folder /docs)
+```
+
+## API
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/health` | Health check |
+| `POST /api/preview` | `{url, fields}` → extracted row |
+| `POST /api/jobs` | Start crawl job with full config |
+| `GET /api/jobs` / `GET /api/jobs/:id` | History / job detail |
+| `GET /api/jobs/:id/events` | SSE progress + logs |
+| `POST /api/jobs/:id/stop` | Stop a running job |
+| `POST /api/jobs/:id/retry` | Retry failed URLs as a new job |
+| `GET/POST /api/templates`, `DELETE /api/templates/:id` | Template CRUD |
+
+## Tests
+
+```bash
+npm test        # extractor unit tests (all rule types)
+npm run build   # typecheck + frontend + backend build
+```
+
+Created by Ruhan
