@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import { crawlClient, previewClient, type CrawlHandle } from './clientEngine';
 
 type ExtractType = 'css' | 'xpath' | 'regex' | 'jsonld' | 'meta' | 'og' | 'attribute' | 'jsvar';
 interface FieldRule { id: string; name: string; type: ExtractType; expression: string; attribute?: string; multiple?: boolean; separator?: string; regexGroup?: number; regexFlags?: string }
@@ -51,6 +52,9 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const esRef = useRef<EventSource | null>(null);
+  const clientRef = useRef<CrawlHandle | null>(null);
+  const [runMode, setRunMode] = useState<'auto' | 'browser' | 'backend'>('auto');
+  const browserMode = runMode === 'browser' || (runMode === 'auto' && !apiBase.trim() && !/^(localhost|127\.)/.test(location.hostname));
 
   const api = (path: string) => `${apiBase.replace(/\/$/, '')}${path}`;
   const config = useMemo(() => ({
@@ -67,17 +71,36 @@ export default function App() {
   }, [fields]);
 
   const loadMeta = async () => {
+    if (browserMode) {
+      try { setTemplates(JSON.parse(localStorage.getItem('scraperTemplates') || '[]')); } catch { setTemplates([]); }
+      try { setHistory(JSON.parse(localStorage.getItem('scraperHistory') || '[]')); } catch { setHistory([]); }
+      return;
+    }
     try {
       const [t, h] = await Promise.all([fetch(api('/api/templates')), fetch(api('/api/jobs'))]);
       if (t.ok) setTemplates(await t.json());
       if (h.ok) setHistory(await h.json());
     } catch { setNotice('Backend not reachable. Set the API base URL (server must be running).'); }
   };
-  useEffect(() => { void loadMeta(); /* eslint-disable-next-line */ }, [apiBase]);
+   useEffect(() => { void loadMeta(); /* eslint-disable-next-line */ }, [apiBase, browserMode]);
 
   const applyJob = (j: Job) => { setJob(j); if (j.rows?.length) setRows(j.rows); };
 
+  const saveHistoryLocal = (j: Job) => {
+    try {
+      const prev = JSON.parse(localStorage.getItem('scraperHistory') || '[]') as Job[];
+      const next = [{ ...j, rows: j.rows.slice(0, 200) }, ...prev].slice(0, 20);
+      localStorage.setItem('scraperHistory', JSON.stringify(next)); setHistory(next);
+    } catch { /* storage full */ }
+  };
+  const startClientCrawl = (cfg = config) => {
+    setBusy(true); setNotice('Browser mode: crawling via CORS proxy fallbacks (no backend needed). Public proxies can be slow/down — failed pages can be retried.'); setRows([]);
+    const handle = crawlClient(cfg, (j) => { setJob(j as Job); setRows(j.rows); });
+    clientRef.current = handle;
+    handle.done.then((j) => { setBusy(false); applyJob(j as Job); saveHistoryLocal(j as Job); });
+  };
   const startCrawl = async () => {
+    if (browserMode) return startClientCrawl();
     setBusy(true); setNotice(''); setRows([]);
     try {
       const r = await fetch(api('/api/jobs'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(config) });
@@ -104,6 +127,12 @@ export default function App() {
   const preview = async () => {
     const url = config.seeds[0];
     if (!url) return setNotice('Enter a seed URL first for preview.');
+    if (browserMode) {
+      setBusy(true);
+      try { const j = await previewClient(url, fields); setRows([j.row]); setNotice(`Preview extracted from ${j.url} via ${j.via}`); }
+      catch (e) { setNotice(e instanceof Error ? e.message : String(e)); }
+      setBusy(false); return;
+    }
     setBusy(true);
     try {
       const r = await fetch(api('/api/preview'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, fields }) });
@@ -114,9 +143,10 @@ export default function App() {
     setBusy(false);
   };
 
-  const stop = async () => { if (job) await fetch(api(`/api/jobs/${job.id}/stop`), { method: 'POST' }); };
+  const stop = async () => { if (browserMode) { clientRef.current?.stop(); return; } if (job) await fetch(api(`/api/jobs/${job.id}/stop`), { method: 'POST' }); };
   const retry = async () => {
     if (!job) return;
+    if (browserMode) return startClientCrawl({ ...config, seeds: job.failed, includeSeeds: true });
     const r = await fetch(api(`/api/jobs/${job.id}/retry`), { method: 'POST' });
     const j = await r.json();
     if (!r.ok) return setNotice(j.error || 'Retry failed');
@@ -127,6 +157,10 @@ export default function App() {
 
   const saveTemplate = async () => {
     if (!templateName.trim()) return setNotice('Template name required.');
+    if (browserMode) {
+      const next = [...templates.filter((t) => t.name !== templateName), { id: uid(), name: templateName, config }];
+      localStorage.setItem('scraperTemplates', JSON.stringify(next)); setTemplates(next); setNotice('Template saved in this browser.'); return;
+    }
     const r = await fetch(api('/api/templates'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: templateName, config }) });
     if (r.ok) { setTemplates(await r.json()); setNotice('Template saved.'); } else setNotice('Template save failed (backend offline?).');
   };
@@ -139,6 +173,7 @@ export default function App() {
     setIncludeSeeds(!!c.includeSeeds); setNotice(`Template "${t.name}" loaded.`);
   };
   const deleteTemplate = async (id: string) => {
+    if (browserMode) { const next = templates.filter((t) => t.id !== id); localStorage.setItem('scraperTemplates', JSON.stringify(next)); setTemplates(next); return; }
     const r = await fetch(api(`/api/templates/${id}`), { method: 'DELETE' });
     if (r.ok) setTemplates(await r.json());
   };
@@ -184,9 +219,16 @@ export default function App() {
             <h1 className="text-2xl font-extrabold">Visual Web Scraper <span className="text-cyan-400">Dashboard</span></h1>
             <p className="text-xs text-slate-400">Crawl · discover URLs · extract with CSS / XPath / Regex / JSON-LD / Meta / OG / Attributes / JS variables · export CSV, XLSX, JSON. Respect robots.txt and site terms — only scrape sites you own or are allowed to scrape.</p>
           </div>
-          <div className="w-72">
-            <label>Backend API base (blank = same origin)</label>
-            <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} placeholder="https://your-server.example.com" />
+          <div className="w-72 grid gap-2">
+            <div><label>Run mode</label>
+              <select value={runMode} onChange={(e) => setRunMode(e.target.value as never)}>
+                <option value="auto">Auto (Pages = Browser mode)</option>
+                <option value="browser">Browser mode — no backend (CORS proxy)</option>
+                <option value="backend">Backend server (Crawlee/Playwright)</option>
+              </select></div>
+            <div><label>Backend API base (only for Backend mode)</label>
+              <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} placeholder="https://your-server.example.com" /></div>
+            <p className="text-xs text-emerald-300">{browserMode ? '● Browser mode active — works live here, nothing to install. URLs go through public CORS proxies; do not scrape private/logged-in pages.' : '● Backend mode — server must be running at the API base.'}</p>
           </div>
         </div>
       </header>
@@ -203,7 +245,7 @@ export default function App() {
               <textarea rows={4} value={patterns} onChange={(e) => setPatterns(e.target.value)} /></div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div><label>Engine</label><select value={mode} onChange={(e) => setMode(e.target.value as never)}>
-                <option value="cheerio">Cheerio (fast)</option><option value="playwright">Playwright (JS pages)</option></select></div>
+                <option value="cheerio">Cheerio (fast)</option><option value="playwright">Playwright (JS pages, backend only)</option></select></div>
               <div><label>Max pages</label><input type="number" value={maxPages} onChange={(e) => setMaxPages(+e.target.value)} /></div>
               <div><label>Max depth</label><input type="number" value={maxDepth} onChange={(e) => setMaxDepth(+e.target.value)} /></div>
               <div><label>Concurrency</label><input type="number" value={concurrency} onChange={(e) => setConcurrency(+e.target.value)} /></div>

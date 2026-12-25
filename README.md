@@ -1,5 +1,21 @@
 # Visual Web Scraper Dashboard
 
+
+## Live on GitHub Pages — Browser mode (no backend)
+
+Live: https://seqadakad79-pixel.github.io/visual-web-scraper-dashboard/
+
+On GitHub Pages the dashboard runs in **Browser mode** by default: crawling and
+extraction happen in your browser, fetching pages through public CORS proxy
+fallbacks (direct → AllOrigins → CodeTabs → corsproxy.io → cors.eu.org).
+No server, install, or Backend API base is needed — leave it blank.
+Templates and crawl history are saved in your browser (localStorage).
+Limits: public proxies can be slow or temporarily down (use Retry failed),
+JS-rendered pages may extract less than Playwright, and URLs pass through
+third-party proxies — never scrape private/logged-in pages this way.
+For large/production crawls, run the Node backend below and switch
+Run mode to Backend with its URL as the API base.
+
 Production-ready visual web scraper: crawl one or many websites, auto-discover
 URLs matching `/movie`, `/video`, `/watch` or any custom URL/Regex pattern,
 open every matched page and extract structured data — then preview, edit and
