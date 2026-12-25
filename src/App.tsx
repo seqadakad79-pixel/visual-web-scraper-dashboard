@@ -95,7 +95,7 @@ export default function App() {
     } catch { /* storage full */ }
   };
   const startClientCrawl = (cfg = config) => {
-    setBusy(true); setNotice('Browser mode: crawling via CORS proxy fallbacks (no backend needed). Public proxies can be slow/down — failed pages can be retried.'); setRows([]);
+    setBusy(true); setNotice('Browser mode: crawling via CORS proxy + Jina/markdown reader fallbacks, with WordPress/sitemap discovery (no backend needed). Public proxies can be slow/down — failed pages can be retried.'); setRows([]);
     const handle = crawlClient(cfg, (j) => { setJob(j as Job); setRows(j.rows); });
     clientRef.current = handle;
     handle.done.then((j) => { setBusy(false); applyJob(j as Job); saveHistoryLocal(j as Job); });

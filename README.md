@@ -7,11 +7,17 @@ Live: https://seqadakad79-pixel.github.io/visual-web-scraper-dashboard/
 
 On GitHub Pages the dashboard runs in **Browser mode** by default: crawling and
 extraction happen in your browser, fetching pages through public CORS proxy
-fallbacks (direct → AllOrigins → CodeTabs → cors.lol → corsfix →
-cors.workers.dev → corsproxy.io → cors.eu.org → AllOrigins JSON), with
+fallbacks (direct → AllOrigins → Jina Reader HTML → CodeTabs → cors.lol →
+corsfix → cors.workers.dev → corsproxy.io → cors.eu.org → AllOrigins JSON →
+Jina Reader markdown → markdown.new), with
 automatic retry + exponential backoff on transient proxy failures
 (429/5xx/timeouts) and rejection of proxy responses that belong to a
-different site. The proxy that last worked for a host is tried first.
+different site. The HTML proxy that last worked for a host is tried first.
+Reader-markdown routes (r.jina.ai / markdown.new) are converted to HTML with
+og/meta tags, links and images, so extraction still works when every HTML
+proxy is down. Before crawling, the site's public **WordPress REST API** and
+**sitemap** are also checked for content URLs, so matched pages are queued
+even if listing pages cannot be fetched. No login/paywall bypass.
 No server, install, or Backend API base is needed — leave it blank.
 **Max extracted pages** counts only matched pages; seed/listing/category
 discovery pages use a separate **Discovery budget** (0 = auto) and never

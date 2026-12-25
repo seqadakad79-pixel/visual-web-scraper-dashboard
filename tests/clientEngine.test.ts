@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom';
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://example.com/' });
 (globalThis as Record<string, unknown>).DOMParser = dom.window.DOMParser;
 
-const { extractRowClient, crawlClient, fetchHtml, matchesUrl } = await import('../src/clientEngine.ts');
+const { extractRowClient, crawlClient, fetchHtml, matchesUrl, markdownToHtml } = await import('../src/clientEngine.ts');
 
 const PAGE = `<!doctype html><html><head>
 <title>Fallback Title</title>
@@ -170,4 +170,74 @@ test('plain path patterns match segments, not substrings', () => {
   assert.ok(!matchesUrl('https://x.com/tag/video-xxx', ['/video']));
   assert.ok(!matchesUrl('https://x.com/videos/one', ['/video']));
   assert.ok(matchesUrl('https://x.com/any-slug-here', ['^https://x\\.com/[a-z0-9-]{5,}$']));
+});
+
+const READER_MD = `Title: Movie One - example.com
+
+URL Source: https://example.com/movie/one
+
+Markdown Content:
+---
+title: Movie One
+description: A description
+image: https://example.com/thumb1.jpg
+---
+
+# Movie One
+
+[Watch](/movie/one) ![poster](https://example.com/thumb1.jpg)
+`;
+
+test('reader markdown converts to extractable HTML', () => {
+  const html = markdownToHtml(READER_MD, 'https://example.com/movie/one');
+  const row = extractRowClient(html, 'https://example.com/movie/one', [
+    { id: '1', name: 'Title', type: 'og', expression: 'title' },
+    { id: '2', name: 'Thumbnail URL', type: 'og', expression: 'image' },
+    { id: '3', name: 'Description', type: 'meta', expression: 'description' },
+  ]);
+  assert.equal(row.Title, 'Movie One');
+  assert.equal(row['Thumbnail URL'], 'https://example.com/thumb1.jpg');
+  assert.equal(row.Description, 'A description');
+});
+
+test('fetchHtml falls back to markdown.new reader route', async () => {
+  const fakeFetch = async (input: string) => {
+    if (input.startsWith('https://markdown.new/')) return new Response(READER_MD, { status: 200 });
+    if (input.startsWith('https://r.jina.ai/')) return new Response('{"code":401}', { status: 401 });
+    throw new Error('Failed to fetch');
+  };
+  const { html, via } = await fetchHtml('https://reader.example.com/movie/one', fakeFetch as never, 5000, { retries: 0 });
+  assert.equal(via, 'markdown.new');
+  assert.ok(html.includes('og:title'));
+});
+
+test('wordpress discovery + markdown extraction when HTML proxies fail', async () => {
+  const fakeFetch = async (input: string) => {
+    if (input.includes('/wp-json/wp/v2/types')) {
+      return new Response(JSON.stringify({ post: { rest_base: 'posts' }, attachment: { rest_base: 'media' } }), { status: 200 });
+    }
+    if (input.includes('/wp-json/wp/v2/posts')) {
+      return new Response(JSON.stringify([{ link: 'https://wp.example.com/a-very-long-movie-slug-here/' }]), { status: 200 });
+    }
+    if (input.startsWith('https://markdown.new/https://wp.example.com/a-very-long-movie-slug-here')) {
+      return new Response(READER_MD.replaceAll('example.com', 'wp.example.com'), { status: 200 });
+    }
+    if (input.startsWith('https://markdown.new/')) {
+      return new Response('Title: Home\n\nURL Source: https://wp.example.com/\n\nMarkdown Content:\nHome page text with enough length to pass checks......', { status: 200 });
+    }
+    throw new Error('Failed to fetch');
+  };
+  const job = await crawlClient({
+    seeds: ['https://wp.example.com/'], urlPatterns: ['^https://wp\\.example\\.com/[a-z0-9-]{20,}$'],
+    fields: [
+      { id: '1', name: 'Title', type: 'og', expression: 'title' },
+      { id: '2', name: 'Thumbnail URL', type: 'og', expression: 'image' },
+    ],
+    maxPages: 3, maxDepth: 2, concurrency: 2, delayMs: 0,
+    sameHostOnly: true, respectRobots: false, includeSeeds: false,
+  }, () => {}, fakeFetch as never).done;
+  assert.equal(job.status, 'done');
+  assert.equal(job.extracted, 1);
+  assert.equal(job.rows[0].Title, 'Movie One');
+  assert.equal(job.rows[0]['Thumbnail URL'], 'https://wp.example.com/thumb1.jpg');
 });

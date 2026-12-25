@@ -71,9 +71,18 @@ export function normalizeUrl(raw: string, base?: string): string | null {
 export interface FetchResult { html: string; via: string }
 type FetchImpl = (input: string, init?: RequestInit) => Promise<Response>;
 
-const PROXIES: { name: string; wrap: (u: string) => string; json?: boolean }[] = [
+interface ProxyRoute {
+  name: string; wrap: (u: string) => string; json?: boolean;
+  // 'markdown' routes return reader markdown (r.jina.ai / markdown.new),
+  // converted to synthetic HTML below so extraction/discovery work as-is.
+  kind?: 'html' | 'markdown'; headers?: Record<string, string>;
+}
+const PROXIES: ProxyRoute[] = [
   { name: 'direct', wrap: (u) => u },
   { name: 'AllOrigins', wrap: (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}` },
+  // Jina Reader can return the raw HTML (best extraction fidelity). Anonymous
+  // use is rate-limited / sometimes IP-blocked, so it is one route among many.
+  { name: 'Jina Reader HTML', wrap: (u) => `https://r.jina.ai/${u}`, headers: { 'x-return-format': 'html' } },
   { name: 'CodeTabs', wrap: (u) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}` },
   { name: 'cors.lol', wrap: (u) => `https://api.cors.lol/?url=${encodeURIComponent(u)}` },
   { name: 'corsfix', wrap: (u) => `https://proxy.corsfix.com/?${u}` },
@@ -81,7 +90,51 @@ const PROXIES: { name: string; wrap: (u: string) => string; json?: boolean }[] =
   { name: 'corsproxy.io', wrap: (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}` },
   { name: 'cors.eu.org', wrap: (u) => `https://cors.eu.org/${u}` },
   { name: 'AllOrigins JSON', wrap: (u) => `https://api.allorigins.win/get?url=${encodeURIComponent(u)}`, json: true },
+  // Reader-markdown routes last: reliable fetch, but readability strips some
+  // listing cards, so real HTML is preferred whenever a proxy delivers it.
+  { name: 'Jina Reader', wrap: (u) => `https://r.jina.ai/${u}`, kind: 'markdown' },
+  { name: 'markdown.new', wrap: (u) => `https://markdown.new/${u}`, kind: 'markdown' },
 ];
+
+const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+// Convert reader markdown (Title:/URL Source:/Markdown Content: header plus
+// optional YAML frontmatter, as returned by r.jina.ai and markdown.new) into
+// synthetic HTML carrying og/meta tags, anchors and images, so every
+// extraction method and link discovery keep working on markdown routes.
+export function markdownToHtml(md: string, pageUrl: string): string {
+  let title = '';
+  let source = '';
+  let body = md;
+  const head = md.match(/^Title:\s*(.+)\n+URL Source:\s*(\S+)\n+(?:Markdown Content:\n)?/);
+  if (head) { title = head[1].trim(); source = head[2].trim(); body = md.slice(head[0].length); }
+  const fm: Record<string, string> = {};
+  const fmMatch = body.match(/^\s*---\n([\s\S]*?)\n---\n?/);
+  if (fmMatch) {
+    for (const line of fmMatch[1].split(/\r?\n/)) {
+      const kv = line.match(/^([A-Za-z_-]+):\s*(.+)$/);
+      if (kv) fm[kv[1].toLowerCase()] = kv[2].trim().replace(/^["']|["']$/g, '');
+    }
+    body = body.slice(fmMatch[0].length);
+  }
+  title = fm.title || title;
+  const description = fm.description || '';
+  const image = fm.image || fm.thumbnail || '';
+  const canonical = source || pageUrl;
+  // Images first (so link conversion does not eat them), then links, headings.
+  let htmlBody = escapeHtml(body);
+  htmlBody = htmlBody.replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g,
+    (_m, alt: string, src: string) => `<img alt="${alt}" src="${src}">`);
+  htmlBody = htmlBody.replace(/\[([^\]]*)\]\((https?:[^)\s]+)\)/g,
+    (_m, text: string, href: string) => `<a href="${href}">${text}</a>`);
+  htmlBody = htmlBody.replace(/^#{1,6}\s+(.+)$/gm, '<h1>$1</h1>');
+  return `<!doctype html><html><head><title>${escapeHtml(title)}</title>`
+    + `<link rel="canonical" href="${escapeHtml(canonical)}">`
+    + (title ? `<meta property="og:title" content="${escapeHtml(title)}">` : '')
+    + (image ? `<meta property="og:image" content="${escapeHtml(image)}">` : '')
+    + (description ? `<meta property="og:description" content="${escapeHtml(description)}"><meta name="description" content="${escapeHtml(description)}">` : '')
+    + `</head><body>${title ? `<h1>${escapeHtml(title)}</h1>` : ''}<pre>${htmlBody}</pre></body></html>`;
+}
 export const PROXY_NAMES = PROXIES.map((p) => p.name);
 
 // Remember which proxy last worked per host and try it first next time —
@@ -115,13 +168,18 @@ export async function fetchHtml(
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         let text: string;
         try {
-          const res = await fetchImpl(proxy.wrap(url), { signal: ctrl.signal });
+          const res = await fetchImpl(proxy.wrap(url), { signal: ctrl.signal, headers: proxy.headers });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           text = await res.text();
         } finally { clearTimeout(timer); }
         if (proxy.json) {
           const parsed = JSON.parse(text) as { contents?: string };
           text = parsed.contents ?? '';
+        }
+        if (proxy.kind === 'markdown') {
+          // Reader error payloads are JSON, not markdown.
+          if (!text || text.length < 50 || /^\s*\{/.test(text)) throw new Error('empty/tiny response');
+          text = markdownToHtml(text, url);
         }
         if (!text || text.length < 50 || !text.includes('<')) throw new Error('empty/tiny response');
         if (/just a moment|cf-challenge|challenge-platform|attention required/i.test(text.slice(0, 4000))) {
@@ -148,7 +206,9 @@ export async function fetchHtml(
             if (top / linkHosts.length > 0.8) throw new Error('proxy returned different site (link hosts)');
           }
         }
-        if (host) preferredProxy.set(host, proxy.name);
+        // Only HTML routes become preferred: a markdown route strips listing
+        // cards, so it must never lock out later HTML attempts for this host.
+        if (host && proxy.kind !== 'markdown') preferredProxy.set(host, proxy.name);
         return { html: text, via: round > 0 ? `${proxy.name} (retry ${round})` : proxy.name };
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -362,6 +422,70 @@ async function loadRobots(origin: string, fetchImpl: FetchImpl): Promise<string[
   } catch { return []; }
 }
 
+// ---------- public discovery APIs (WordPress REST + sitemap) ----------
+// When every HTML proxy is down, a site's own public WordPress REST API and
+// sitemap still list its content URLs. Both are public, read-only endpoints
+// (WP REST sends CORS headers); nothing here bypasses login/paywall checks.
+async function fetchTextQuick(url: string, fetchImpl: FetchImpl, timeoutMs = 8000): Promise<string> {
+  const routes = [url, `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`];
+  let lastErr: unknown = null;
+  for (const route of routes) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetchImpl(route, { signal: ctrl.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.text();
+      } finally { clearTimeout(timer); }
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
+export async function discoverWordPressLinks(origin: string, fetchImpl: FetchImpl = fetch): Promise<string[]> {
+  const links = new Set<string>();
+  let restBases = ['posts'];
+  try {
+    const typesText = await fetchTextQuick(`${origin}/wp-json/wp/v2/types`, fetchImpl);
+    const types = JSON.parse(typesText) as Record<string, { rest_base?: string; slug?: string }>;
+    const bases = Object.values(types)
+      .map((t) => t.rest_base || t.slug || '')
+      .filter((b) => b && !/^(attachment|page|nav_menu_item|wp_block|wp_template|wp_template_part|wp_navigation|wp_global_styles|wp_font_face|wp_font_family)$/.test(b));
+    if (bases.length) restBases = [...new Set(bases)].slice(0, 6);
+  } catch { /* not WordPress or REST disabled — try plain posts anyway */ }
+  for (const base of restBases) {
+    try {
+      const text = await fetchTextQuick(
+        `${origin}/wp-json/wp/v2/${base}?per_page=100&_fields=link`, fetchImpl);
+      const items = JSON.parse(text) as { link?: string }[];
+      if (Array.isArray(items)) for (const it of items) if (it.link) links.add(it.link);
+    } catch { /* this post type unavailable */ }
+  }
+  return [...links];
+}
+
+export async function discoverSitemapLinks(origin: string, fetchImpl: FetchImpl = fetch): Promise<string[]> {
+  const links = new Set<string>();
+  const queue = [`${origin}/sitemap.xml`, `${origin}/sitemap_index.xml`];
+  let fetched = 0;
+  while (queue.length && fetched < 6 && links.size < 2000) {
+    const smUrl = queue.shift() as string;
+    fetched++;
+    try {
+      const xml = await fetchTextQuick(smUrl, fetchImpl);
+      if (!xml.includes('<loc>')) continue;
+      const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map((m) => m[1].replace(/&amp;/g, '&'));
+      for (const loc of locs) {
+        if (/sitemap[^/]*\.xml($|\?)/i.test(loc)) { if (!queue.includes(loc)) queue.push(loc); }
+        else links.add(loc);
+      }
+      if (links.size) break; // first working sitemap is enough
+    } catch { /* try next candidate */ }
+  }
+  return [...links];
+}
+
 // ---------- crawler ----------
 export interface CrawlHandle { job: ClientJob; stop: () => void; done: Promise<ClientJob> }
 
@@ -419,6 +543,41 @@ export function crawlClient(
     for (const s of seeds) enqueue(s, 0, true);
     log('info', `Browser mode crawl started: ${seeds.length} seed(s), extract up to ${extractBudget} matched page(s), discovery budget ${discoveryBudget} (matched URLs prioritized, via CORS proxy fallbacks)`);
     emit();
+
+    // Public discovery APIs first: WordPress REST + sitemap list content URLs
+    // even when every HTML proxy is failing, so matched pages get queued
+    // before listing-page crawling starts.
+    for (const origin of new Set(seeds.map((s) => new URL(s).origin))) {
+      if (stopped) break;
+      if (config.respectRobots) {
+        if (!robotsCache.has(origin)) robotsCache.set(origin, await loadRobots(origin, fetchImpl));
+        const dis = robotsCache.get(origin) || [];
+        if (dis.some((d) => '/wp-json'.startsWith(d) && d.length > 1) && dis.some((d) => '/sitemap.xml'.startsWith(d) && d.length > 1)) {
+          log('warn', 'WordPress/sitemap discovery skipped by robots.txt', origin);
+          continue;
+        }
+      }
+      const found = new Set<string>();
+      const [wpLinks, smLinks] = await Promise.all([
+        discoverWordPressLinks(origin, fetchImpl).catch(() => [] as string[]),
+        discoverSitemapLinks(origin, fetchImpl).catch(() => [] as string[]),
+      ]);
+      for (const raw of [...wpLinks, ...smLinks]) {
+        const n = normalizeUrl(raw, origin);
+        if (!n || seen.has(n)) continue;
+        if (config.sameHostOnly) {
+          const h = new URL(n).host;
+          if (![...seedHosts].some((sh) => h === sh || h.endsWith(`.${sh}`) || sh.endsWith(`.${h}`))) continue;
+        }
+        found.add(n);
+        enqueue(n, 1, false);
+      }
+      if (found.size) {
+        const matchedCount = [...found].filter((u) => matchesUrl(u, config.urlPatterns)).length;
+        log('info', `Public discovery (WordPress REST/sitemap): ${found.size} URL(s), ${matchedCount} matched`, origin);
+        emit();
+      }
+    }
 
     let active = 0;
     let activeExtract = 0;
