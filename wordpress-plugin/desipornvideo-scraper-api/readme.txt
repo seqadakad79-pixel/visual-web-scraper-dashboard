@@ -4,7 +4,7 @@ Tags: rest api, scraper, fetch proxy, cors
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -31,8 +31,9 @@ Protection built in:
   (default 6000/hour), 4 MB response cap, text content types only.
 * No cookies or credentials are ever sent upstream — public pages only,
   no login or paywall bypass. Login/admin paths are blocked.
-* Optional token (Settings > Scraper API): if set, `/fetch` requires an
-  `X-Scraper-Token` header. Leave it empty for the public dashboard.
+* Optional token (Settings > Scraper API): if set, `/fetch` accepts an
+  `X-Scraper-Token` header OR an allowed dashboard origin. Leave it empty
+  for the public dashboard.
 
 == Installation ==
 
@@ -47,3 +48,13 @@ Protection built in:
 
 = 1.0.0 =
 * Initial release.
+
+= 1.0.1 =
+* CORS: single Access-Control-Allow-Origin (run before core), OPTIONS preflight answered.
+* Upstream timeout 12s; oversized pages truncated to 4 MB instead of failing.
+
+= 1.0.2 =
+* Fix 403 for dashboard origin: built-in GitHub Pages origin always allowed
+  (saved settings can no longer lock it out), origin normalization
+  (case/default-port/path), Referer fallback if Origin is stripped,
+  token OR allowed origin, health reports received_origin/origin_allowed.

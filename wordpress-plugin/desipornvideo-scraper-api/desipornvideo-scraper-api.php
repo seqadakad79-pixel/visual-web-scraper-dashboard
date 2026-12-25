@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       DesiPornVideo Scraper API
  * Description:       Fetch-proxy REST API for the Visual Web Scraper Dashboard (GitHub Pages). SSRF-protected, origin-restricted CORS, rate-limited. No login/paywall bypass: upstream requests carry no cookies or credentials.
- * Version:           1.0.0
+ * Version:           1.0.2
  * Author:            Created by Ruhan
  * Requires at least: 6.0
  * Requires PHP:      7.4
@@ -10,7 +10,7 @@
  * Text Domain:       desipornvideo-scraper-api
  *
  * Endpoints (compatible with the dashboard backend contract):
- *   GET /wp-json/scraper/v1/health          -> {"ok":true,"service":"scraper-api","version":"1.0.0"}
+ *   GET /wp-json/scraper/v1/health          -> {"ok":true,"service":"scraper-api","version":"1.0.2"}
  *   GET /wp-json/scraper/v1/fetch?url=<url> -> upstream HTML/text body
  *
  * Access model: the dashboard is public, so a shared token in its JS would
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('DPV_SCRAPER_VERSION', '1.0.0');
+define('DPV_SCRAPER_VERSION', '1.0.2');
 define('DPV_SCRAPER_OPTION', 'dpv_scraper_api_settings');
 define('DPV_SCRAPER_MAX_BYTES', 4 * 1024 * 1024);
 
@@ -50,18 +50,41 @@ function dpv_scraper_settings() {
     return array_merge(dpv_scraper_defaults(), $saved);
 }
 
+function dpv_scraper_normalize_origin($origin) {
+    $origin = trim((string) $origin);
+    if ('' === $origin || 'null' === strtolower($origin)) {
+        return '';
+    }
+    $parts = wp_parse_url($origin);
+    if (!$parts || empty($parts['scheme']) || empty($parts['host'])) {
+        return '';
+    }
+    $scheme = strtolower($parts['scheme']);
+    $host = strtolower($parts['host']);
+    $port = isset($parts['port']) ? (int) $parts['port'] : 0;
+    if ((443 === $port && 'https' === $scheme) || (80 === $port && 'http' === $scheme)) {
+        $port = 0;
+    }
+    return $scheme . '://' . $host . ($port ? ':' . $port : '');
+}
+
 function dpv_scraper_allowed_origins() {
     $settings = dpv_scraper_settings();
-    $origins = preg_split('/\s+/', trim((string) $settings['allowed_origins']));
-    $origins = array_filter(array_map(function ($o) {
-        return rtrim(trim($o), '/');
-    }, $origins ?: array()));
+    // Built-in dashboard origin is ALWAYS allowed: a saved option that is
+    // empty, stale or missing it must not lock the dashboard out (403 bug).
+    $origins = array('https://seqadakad79-pixel.github.io');
+    foreach (preg_split('/[\s,]+/', trim((string) $settings['allowed_origins'])) ?: array() as $o) {
+        $o = dpv_scraper_normalize_origin($o);
+        if ('' !== $o) {
+            $origins[] = $o;
+        }
+    }
     /**
      * Filter the origins allowed to call the scraper fetch endpoint.
      *
      * @param string[] $origins Exact origins, e.g. https://example.github.io
      */
-    return apply_filters('dpv_scraper_allowed_origins', array_values($origins));
+    return apply_filters('dpv_scraper_allowed_origins', array_values(array_unique($origins)));
 }
 
 register_activation_hook(__FILE__, function () {
@@ -100,16 +123,23 @@ add_action('rest_api_init', function () {
 });
 
 function dpv_scraper_health() {
+    $origin = dpv_scraper_request_origin();
     return new WP_REST_Response(array(
         'ok' => true,
         'service' => 'scraper-api',
         'version' => DPV_SCRAPER_VERSION,
+        'received_origin' => $origin,
+        'origin_allowed' => '' !== $origin && in_array($origin, dpv_scraper_allowed_origins(), true),
     ), 200);
 }
 
 function dpv_scraper_request_origin() {
     $origin = isset($_SERVER['HTTP_ORIGIN']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_ORIGIN'])) : '';
-    return rtrim($origin, '/');
+    if ('' === trim($origin) && isset($_SERVER['HTTP_REFERER'])) {
+        // Some hosts/proxies strip Origin; Referer carries the same origin.
+        $origin = sanitize_text_field(wp_unslash($_SERVER['HTTP_REFERER']));
+    }
+    return dpv_scraper_normalize_origin($origin);
 }
 
 function dpv_scraper_permission(WP_REST_Request $request) {
@@ -123,19 +153,19 @@ function dpv_scraper_permission(WP_REST_Request $request) {
         if ('' !== $given && hash_equals($token, $given)) {
             return true;
         }
-        return new WP_Error(
-            'dpv_scraper_forbidden',
-            'A valid X-Scraper-Token header is required.',
-            array('status' => 403)
-        );
+        // Fall through: an allowed dashboard origin is also accepted, so a
+        // token saved by accident cannot lock the public dashboard out.
     }
     $origin = dpv_scraper_request_origin();
+    if ('' === $origin) {
+        $origin = dpv_scraper_normalize_origin((string) $request->get_header('origin'));
+    }
     if ('' !== $origin && in_array($origin, dpv_scraper_allowed_origins(), true)) {
         return true;
     }
     return new WP_Error(
         'dpv_scraper_forbidden',
-        'Origin not allowed. Use the dashboard, an administrator session, or set a token under Settings > Scraper API.',
+        'Origin not allowed' . ('' !== $origin ? ' (' . $origin . ')' : ' (no Origin header received)') . '. Use the dashboard, an administrator session, or a valid X-Scraper-Token.',
         array('status' => 403)
     );
 }
@@ -145,24 +175,41 @@ function dpv_scraper_permission(WP_REST_Request $request) {
  * any Origin for REST responses, which would defeat the origin check in
  * browsers, so replace it for scraper/v1 routes.
  */
-add_filter('rest_pre_serve_request', 'dpv_scraper_cors', 10, 3);
+// Run before WordPress core's rest_send_cors_headers (also priority 10):
+// if core runs first it reflects any Origin, and a second
+// Access-Control-Allow-Origin header makes browsers reject the response
+// entirely ("Failed to fetch"). Priority 0 + header replace = one ACAO.
+add_filter('rest_pre_serve_request', 'dpv_scraper_cors', 0, 3);
+function dpv_scraper_send_cors_headers() {
+    $origin = dpv_scraper_request_origin();
+    if ('' !== $origin && in_array($origin, dpv_scraper_allowed_origins(), true)) {
+        header('Access-Control-Allow-Origin: ' . $origin, true);
+        header('Vary: Origin', false);
+        header('Access-Control-Allow-Methods: GET, OPTIONS', true);
+        header('Access-Control-Allow-Headers: Content-Type, X-Scraper-Token, Authorization', true);
+        header('Access-Control-Expose-Headers: X-Scraper-Final-Url, X-Scraper-Truncated', true);
+        header('Access-Control-Max-Age: 600', true);
+    }
+}
 function dpv_scraper_cors($served, $result, $request) {
     $route = $request instanceof WP_REST_Request ? (string) $request->get_route() : '';
     if (0 !== strpos($route, '/scraper/v1/')) {
         return $served;
     }
     remove_filter('rest_pre_serve_request', 'rest_send_cors_headers');
-    $origin = dpv_scraper_request_origin();
-    if ('' !== $origin && in_array($origin, dpv_scraper_allowed_origins(), true)) {
-        header('Access-Control-Allow-Origin: ' . $origin);
-        header('Vary: Origin', false);
-        header('Access-Control-Allow-Methods: GET, OPTIONS');
-        header('Access-Control-Allow-Headers: Content-Type, X-Scraper-Token');
-        header('Access-Control-Expose-Headers: X-Scraper-Final-Url');
-        header('Access-Control-Max-Age: 600');
-    }
+    dpv_scraper_send_cors_headers();
     return $served;
 }
+// Answer CORS preflight (OPTIONS) ourselves, before permission checks:
+// browsers send it without credentials/token, so it must not 403.
+add_filter('rest_pre_dispatch', function ($result, $server, $request) {
+    $route = $request instanceof WP_REST_Request ? (string) $request->get_route() : '';
+    if (0 === strpos($route, '/scraper/v1/') && 'OPTIONS' === strtoupper($request->get_method())) {
+        dpv_scraper_send_cors_headers();
+        return new WP_REST_Response(null, 204);
+    }
+    return $result;
+}, 0, 3);
 
 /* -------------------------------------------------------------------------
  * Rate limiting (transient counters, fixed 1-hour window)
@@ -320,7 +367,7 @@ function dpv_scraper_fetch(WP_REST_Request $request) {
 
     for ($hop = 0; $hop <= 5; $hop++) {
         $response = wp_remote_get($url, array(
-            'timeout' => 20,
+            'timeout' => 12, // Dashboard allows 35s for this route; stay well under it.
             'redirection' => 0, // Redirects are followed manually, re-validating each hop.
             'limit_response_size' => DPV_SCRAPER_MAX_BYTES + 1,
             // WordPress core SSRF guard as a second layer (blocks private
@@ -354,8 +401,12 @@ function dpv_scraper_fetch(WP_REST_Request $request) {
             return new WP_Error('dpv_scraper_upstream', 'Upstream HTTP ' . $status, array('status' => 502));
         }
         $body = (string) wp_remote_retrieve_body($response);
+        $truncated = false;
         if (strlen($body) > DPV_SCRAPER_MAX_BYTES) {
-            return new WP_Error('dpv_scraper_too_large', 'Response too large.', array('status' => 502));
+            // Truncate instead of failing: head/meta/links are at the top,
+            // extraction still works on very large pages.
+            $body = substr($body, 0, DPV_SCRAPER_MAX_BYTES);
+            $truncated = true;
         }
         $content_type = (string) wp_remote_retrieve_header($response, 'content-type');
         if ('' !== $content_type && !preg_match('#^(text/|application/(xhtml\+xml|xml|json|javascript))#i', $content_type)) {
@@ -364,9 +415,10 @@ function dpv_scraper_fetch(WP_REST_Request $request) {
 
         // Raw body response (not JSON-encoded), same contract as the PHP
         // backend: dashboard extraction reads the HTML directly.
-        add_filter('rest_pre_serve_request', function () use ($body, $content_type, $url) {
+        add_filter('rest_pre_serve_request', function () use ($body, $content_type, $url, $truncated) {
             header('Content-Type: ' . ($content_type ?: 'text/html; charset=utf-8'));
             header('X-Scraper-Final-Url: ' . $url);
+            if ($truncated) header('X-Scraper-Truncated: 1');
             header('X-Content-Type-Options: nosniff');
             header('X-Robots-Tag: noindex, nofollow');
             header('Cache-Control: private, no-store');
@@ -404,8 +456,8 @@ function dpv_scraper_sanitize_settings($input) {
     $input = is_array($input) ? $input : array();
     $origins = array();
     foreach (preg_split('/\s+/', trim((string) ($input['allowed_origins'] ?? ''))) ?: array() as $origin) {
-        $origin = rtrim(trim($origin), '/');
-        if (preg_match('#^https?://[A-Za-z0-9.-]+(:\d+)?$#', $origin)) {
+        $origin = dpv_scraper_normalize_origin($origin);
+        if ('' !== $origin) {
             $origins[] = $origin;
         }
     }
