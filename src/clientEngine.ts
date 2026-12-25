@@ -143,7 +143,12 @@ export const PROXY_NAMES = PROXIES.map((p) => p.name);
 const preferredProxy = new Map<string, string>();
 
 export interface FetchOptions { retries?: number; backoffMs?: number; backendBase?: string; backendOnly?: boolean }
-export const DEFAULT_BACKEND_BASE = 'https://dangerguard.infinityfreeapp.com/scraper-api';
+// InfinityFree's browser check (AES challenge) may block cross-origin
+// fetch() calls to this backend from GitHub Pages. That is expected: in Auto
+// mode the own-backend route simply fails and the public proxy fallbacks
+// below take over. Backend-only mode has no fallback.
+export const DEFAULT_BACKEND_BASE = 'https://desi4k.page.gd/scraper-api';
+export const LEGACY_BACKEND_BASES = ['https://dangerguard.infinityfreeapp.com/scraper-api'];
 const TRANSIENT = /HTTP (408|425|429|5\d\d)|abort|timeout|timed out|failed to fetch|network|empty\/tiny|challenge/i;
 
 export async function fetchHtml(

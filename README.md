@@ -118,4 +118,11 @@ npm run build   # typecheck + frontend + backend build
 Created by Ruhan
 
 ## Live PHP backend
-`backend-php/scraper-api/index.php` is a fetch-proxy backend (SSRF protection, rate limit 600/hr/IP, CORS). Deploy the `scraper-api` folder to InfinityFree `htdocs/scraper-api/` (separate from Danger Guard). Dashboard defaults Backend API base to `https://dangerguard.infinityfreeapp.com/scraper-api`; Auto mode tries it first, Backend mode uses it only. Health: `/scraper-api/index.php?action=health`.
+`backend-php/scraper-api/index.php` is a fetch-proxy backend (SSRF protection, rate limit 600/hr/IP, CORS). Deploy the `scraper-api` folder to InfinityFree `htdocs/scraper-api/`. Dashboard defaults Backend API base to `https://desi4k.page.gd/scraper-api` (a previously saved old default is migrated automatically; custom values are kept); Auto mode tries it first, Backend mode uses it only. Health: `/scraper-api/index.php?action=health`.
+
+> **InfinityFree browser-check caveat:** InfinityFree may serve its AES
+> browser check to cross-origin `fetch()` calls from GitHub Pages, which
+> blocks the own-backend route. In **Auto** mode that route simply fails and
+> the public proxy fallbacks (AllOrigins, Jina Reader, markdown.new, …) still
+> run, so crawling keeps working. **Backend-only** mode has no fallback and
+> can fail while the check is active.

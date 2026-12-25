@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { crawlClient, previewClient, DEFAULT_BACKEND_BASE, type CrawlHandle } from './clientEngine';
+import { crawlClient, previewClient, DEFAULT_BACKEND_BASE, LEGACY_BACKEND_BASES, type CrawlHandle } from './clientEngine';
 
 type ExtractType = 'css' | 'xpath' | 'regex' | 'jsonld' | 'meta' | 'og' | 'attribute' | 'jsvar';
 interface FieldRule { id: string; name: string; type: ExtractType; expression: string; attribute?: string; multiple?: boolean; separator?: string; regexGroup?: number; regexFlags?: string }
@@ -31,7 +31,11 @@ const DEFAULT_FIELDS: FieldRule[] = [
 ];
 
 export default function App() {
-  const [apiBase, setApiBase] = useState(localStorage.getItem('apiBase') || DEFAULT_BACKEND_BASE);
+  const [apiBase, setApiBase] = useState(() => {
+    const saved = (localStorage.getItem('apiBase') || '').replace(/\/$/, '');
+    // Migrate the previous default; keep any custom backend the user set.
+    return !saved || LEGACY_BACKEND_BASES.includes(saved) ? DEFAULT_BACKEND_BASE : saved;
+  });
   const [seeds, setSeeds] = useState('');
   const [patterns, setPatterns] = useState('/movie\n/video\n/watch');
   const [fields, setFields] = useState<FieldRule[]>(DEFAULT_FIELDS);
@@ -230,7 +234,7 @@ export default function App() {
               </select></div>
             <div><label>Backend API base (only for Backend mode)</label>
               <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} placeholder="https://your-server.example.com" /></div>
-            <p className="text-xs text-emerald-300">{backendOnly ? '● Live PHP backend mode — fetch proxy with SSRF protection + rate limit.' : '● Auto mode — own PHP backend first, public fallbacks after. Do not scrape private/logged-in pages.'}</p>
+            <p className="text-xs text-emerald-300">{backendOnly ? '● Live PHP backend mode — fetch proxy with SSRF protection + rate limit. Note: InfinityFree browser check may block cross-origin calls, and Backend mode has no fallback.' : '● Auto mode — own PHP backend first, public fallbacks after. If the InfinityFree browser check blocks the backend cross-origin, Auto fallback still runs. Do not scrape private/logged-in pages.'}</p>
           </div>
         </div>
       </header>
