@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom';
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://example.com/' });
 (globalThis as Record<string, unknown>).DOMParser = dom.window.DOMParser;
 
-const { extractRowClient, crawlClient, fetchHtml, matchesUrl, markdownToHtml } = await import('../src/clientEngine.ts');
+const { extractRowClient, crawlClient, fetchHtml, matchesUrl, markdownToHtml, buildBackendFetchUrl, DEFAULT_BACKEND_BASE, LEGACY_BACKEND_BASES } = await import('../src/clientEngine.ts');
 
 const PAGE = `<!doctype html><html><head>
 <title>Fallback Title</title>
@@ -240,4 +240,30 @@ test('wordpress discovery + markdown extraction when HTML proxies fail', async (
   assert.equal(job.extracted, 1);
   assert.equal(job.rows[0].Title, 'Movie One');
   assert.equal(job.rows[0]['Thumbnail URL'], 'https://wp.example.com/thumb1.jpg');
+});
+
+
+test('backend base defaults to WordPress Scraper API on desipornvideo.com', () => {
+  assert.equal(DEFAULT_BACKEND_BASE, 'https://desipornvideo.com/wp-json/scraper/v1');
+  assert.ok(LEGACY_BACKEND_BASES.includes('https://desi4k.page.gd/scraper-api'));
+  assert.equal(
+    buildBackendFetchUrl(DEFAULT_BACKEND_BASE, 'https://example.com/movie/one?a=1&b=2'),
+    'https://desipornvideo.com/wp-json/scraper/v1/fetch?url=https%3A%2F%2Fexample.com%2Fmovie%2Fone%3Fa%3D1%26b%3D2',
+  );
+  // Legacy standalone PHP backend bases keep the old contract.
+  assert.equal(
+    buildBackendFetchUrl('https://desi4k.page.gd/scraper-api/', 'https://example.com/'),
+    'https://desi4k.page.gd/scraper-api/index.php?action=fetch&url=https%3A%2F%2Fexample.com%2F',
+  );
+});
+
+test('fetchHtml backend-only uses WordPress fetch endpoint first', async () => {
+  const seen: string[] = [];
+  const fakeFetch = async (input: string) => {
+    seen.push(input);
+    return new Response(PAGE, { status: 200 });
+  };
+  const { via } = await fetchHtml('https://example.com/movie/one', fakeFetch as never, 15000, { backendOnly: true, retries: 0 });
+  assert.equal(via, 'Own backend');
+  assert.deepEqual(seen, ['https://desipornvideo.com/wp-json/scraper/v1/fetch?url=https%3A%2F%2Fexample.com%2Fmovie%2Fone']);
 });

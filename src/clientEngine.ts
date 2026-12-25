@@ -143,12 +143,30 @@ export const PROXY_NAMES = PROXIES.map((p) => p.name);
 const preferredProxy = new Map<string, string>();
 
 export interface FetchOptions { retries?: number; backoffMs?: number; backendBase?: string; backendOnly?: boolean }
-// InfinityFree's browser check (AES challenge) may block cross-origin
-// fetch() calls to this backend from GitHub Pages. That is expected: in Auto
-// mode the own-backend route simply fails and the public proxy fallbacks
-// below take over. Backend-only mode has no fallback.
-export const DEFAULT_BACKEND_BASE = 'https://desi4k.page.gd/scraper-api';
-export const LEGACY_BACKEND_BASES = ['https://dangerguard.infinityfreeapp.com/scraper-api'];
+// Own backend: the DesiPornVideo Scraper API WordPress plugin
+// (wordpress-plugin/desipornvideo-scraper-api). It serves
+// GET {base}/health and GET {base}/fetch?url=... with origin-restricted
+// CORS for this dashboard, SSRF protection and rate limits — no
+// InfinityFree browser check in the way. In Auto mode, if the plugin is
+// not installed/active yet, this route simply fails and the public proxy
+// fallbacks below take over. Backend-only mode has no fallback.
+export const DEFAULT_BACKEND_BASE = 'https://desipornvideo.com/wp-json/scraper/v1';
+// Previous defaults (InfinityFree PHP backend) are migrated automatically;
+// a custom backend value the user typed is kept.
+export const LEGACY_BACKEND_BASES = [
+  'https://desi4k.page.gd/scraper-api',
+  'https://dangerguard.infinityfreeapp.com/scraper-api',
+];
+
+// Build the own-backend fetch URL. WordPress REST bases (.../wp-json/...)
+// use /fetch?url=; the legacy standalone PHP backend used
+// /index.php?action=fetch&url= — both stay supported.
+export function buildBackendFetchUrl(backendBase: string, url: string): string {
+  const base = backendBase.replace(/\/$/, '');
+  return base.includes('/wp-json/')
+    ? `${base}/fetch?url=${encodeURIComponent(url)}`
+    : `${base}/index.php?action=fetch&url=${encodeURIComponent(url)}`;
+}
 const TRANSIENT = /HTTP (408|425|429|5\d\d)|abort|timeout|timed out|failed to fetch|network|empty\/tiny|challenge/i;
 
 export async function fetchHtml(
@@ -162,7 +180,7 @@ export async function fetchHtml(
   let host = '';
   try { host = new URL(url).host; } catch { /* keep empty */ }
   const backendBase = (opts.backendBase ?? DEFAULT_BACKEND_BASE).replace(/\/$/, '');
-  const own: ProxyRoute[] = backendBase ? [{ name: 'Own PHP backend', wrap: (u) => `${backendBase}/index.php?action=fetch&url=${encodeURIComponent(u)}` }] : [];
+  const own: ProxyRoute[] = backendBase ? [{ name: 'Own backend', wrap: (u) => buildBackendFetchUrl(backendBase, u) }] : [];
   const allRoutes = opts.backendOnly ? own : [...own, ...PROXIES];
   const preferred = preferredProxy.get(host);
   const ordered = preferred && !opts.backendOnly

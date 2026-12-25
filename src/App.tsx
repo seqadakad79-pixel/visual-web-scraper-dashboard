@@ -67,8 +67,8 @@ export default function App() {
     seeds: seeds.split('\n').map((s) => s.trim()).filter(Boolean),
     urlPatterns: patterns.split('\n').map((s) => s.trim()).filter(Boolean),
     fields, mode, maxPages, maxDiscoveryPages: maxDiscoveryPages > 0 ? maxDiscoveryPages : undefined, maxDepth, concurrency, delayMs,
-    sameHostOnly: sameHost, respectRobots: robots, includeSeeds, backendBase: apiBase, backendOnly,
-  }), [seeds, patterns, fields, mode, maxPages, maxDiscoveryPages, maxDepth, concurrency, delayMs, sameHost, robots, includeSeeds, apiBase, backendOnly]);
+    sameHostOnly: sameHost, respectRobots: robots, includeSeeds, backendBase: runMode === 'browser' ? '' : apiBase, backendOnly,
+  }), [seeds, patterns, fields, mode, maxPages, maxDiscoveryPages, maxDepth, concurrency, delayMs, sameHost, robots, includeSeeds, apiBase, backendOnly, runMode]);
 
   useEffect(() => { localStorage.setItem('apiBase', apiBase); }, [apiBase]);
   useEffect(() => {
@@ -100,7 +100,7 @@ export default function App() {
     } catch { /* storage full */ }
   };
   const startClientCrawl = (cfg = config) => {
-    setBusy(true); setNotice(backendOnly ? 'Backend mode: fetching through your live PHP backend (SSRF-protected, rate-limited).' : 'Auto mode: own PHP backend first, then public proxy fallbacks.'); setRows([]);
+    setBusy(true); setNotice(backendOnly ? 'Backend mode: fetching through your WordPress Scraper API backend (SSRF-protected, rate-limited).' : 'Auto mode: own WordPress backend first, then public proxy fallbacks.'); setRows([]);
     const handle = crawlClient(cfg, (j) => { setJob(j as Job); setRows(j.rows); });
     clientRef.current = handle;
     handle.done.then((j) => { setBusy(false); applyJob(j as Job); saveHistoryLocal(j as Job); });
@@ -135,7 +135,7 @@ export default function App() {
     if (!url) return setNotice('Enter a seed URL first for preview.');
     if (browserMode) {
       setBusy(true);
-      try { const j = await previewClient(url, fields, fetch, { backendBase: apiBase, backendOnly }); setRows([j.row]); setNotice(`Preview extracted from ${j.url} via ${j.via}`); }
+      try { const j = await previewClient(url, fields, fetch, { backendBase: runMode === 'browser' ? '' : apiBase, backendOnly }); setRows([j.row]); setNotice(`Preview extracted from ${j.url} via ${j.via}`); }
       catch (e) { setNotice(e instanceof Error ? e.message : String(e)); }
       setBusy(false); return;
     }
@@ -230,11 +230,11 @@ export default function App() {
               <select value={runMode} onChange={(e) => setRunMode(e.target.value as never)}>
                 <option value="auto">Auto (own backend + fallbacks)</option>
                 <option value="browser">Browser mode — no backend (CORS proxy)</option>
-                <option value="backend">Live PHP backend only</option>
+                <option value="backend">WordPress backend only (desipornvideo.com)</option>
               </select></div>
-            <div><label>Backend API base (only for Backend mode)</label>
-              <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} placeholder="https://your-server.example.com" /></div>
-            <p className="text-xs text-emerald-300">{backendOnly ? '● Live PHP backend mode — fetch proxy with SSRF protection + rate limit. Note: InfinityFree browser check may block cross-origin calls, and Backend mode has no fallback.' : '● Auto mode — own PHP backend first, public fallbacks after. If the InfinityFree browser check blocks the backend cross-origin, Auto fallback still runs. Do not scrape private/logged-in pages.'}</p>
+            <div><label>Backend API base (Auto + Backend modes)</label>
+              <input value={apiBase} onChange={(e) => setApiBase(e.target.value)} placeholder="https://desipornvideo.com/wp-json/scraper/v1" /></div>
+            <p className="text-xs text-emerald-300">{backendOnly ? '● WordPress backend mode — fetch proxy on desipornvideo.com with SSRF protection + rate limit. Requires the Scraper API plugin active; Backend mode has no fallback.' : runMode === 'browser' ? '● Browser mode — public CORS proxies only, own backend skipped. Do not scrape private/logged-in pages.' : '● Auto mode — own WordPress backend (desipornvideo.com) first, public fallbacks after. Do not scrape private/logged-in pages.'}</p>
           </div>
         </div>
       </header>

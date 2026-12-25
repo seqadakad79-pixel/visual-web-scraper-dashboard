@@ -18,7 +18,9 @@ og/meta tags, links and images, so extraction still works when every HTML
 proxy is down. Before crawling, the site's public **WordPress REST API** and
 **sitemap** are also checked for content URLs, so matched pages are queued
 even if listing pages cannot be fetched. No login/paywall bypass.
-No server, install, or Backend API base is needed — leave it blank.
+Auto mode first tries the own WordPress backend on desipornvideo.com
+(Scraper API plugin, see below), then these public fallbacks — no server
+install is needed for Browser mode.
 **Max extracted pages** counts only matched pages; seed/listing/category
 discovery pages use a separate **Discovery budget** (0 = auto) and never
 consume the extraction budget. Matched URLs are always crawled first,
@@ -117,12 +119,36 @@ npm run build   # typecheck + frontend + backend build
 
 Created by Ruhan
 
-## Live PHP backend
-`backend-php/scraper-api/index.php` is a fetch-proxy backend (SSRF protection, rate limit 600/hr/IP, CORS). Deploy the `scraper-api` folder to InfinityFree `htdocs/scraper-api/`. Dashboard defaults Backend API base to `https://desi4k.page.gd/scraper-api` (a previously saved old default is migrated automatically; custom values are kept); Auto mode tries it first, Backend mode uses it only. Health: `/scraper-api/index.php?action=health`.
+## Live backend — WordPress Scraper API plugin (desipornvideo.com)
 
-> **InfinityFree browser-check caveat:** InfinityFree may serve its AES
-> browser check to cross-origin `fetch()` calls from GitHub Pages, which
-> blocks the own-backend route. In **Auto** mode that route simply fails and
-> the public proxy fallbacks (AllOrigins, Jina Reader, markdown.new, …) still
-> run, so crawling keeps working. **Backend-only** mode has no fallback and
-> can fail while the check is active.
+`wordpress-plugin/desipornvideo-scraper-api/` is a standalone WordPress
+plugin that turns desipornvideo.com into the dashboard's fetch-proxy
+backend — no InfinityFree browser check in the way. Install the zip
+(`desipornvideo-scraper-api-v1.0.0.zip`) via wp-admin > Plugins > Add New >
+Upload Plugin, then activate. Endpoints:
+
+- `GET https://desipornvideo.com/wp-json/scraper/v1/health`
+- `GET https://desipornvideo.com/wp-json/scraper/v1/fetch?url=<url>`
+
+Dashboard defaults Backend API base to
+`https://desipornvideo.com/wp-json/scraper/v1` (previously saved InfinityFree
+defaults are migrated automatically; custom values are kept). **Auto** mode
+tries it first, then public proxy fallbacks — so crawling keeps working even
+before the plugin is installed. **Backend** mode uses it only. **Browser**
+mode skips it entirely.
+
+Protection: origin-restricted CORS (default
+`https://seqadakad79-pixel.github.io`, editable under wp-admin > Settings >
+Scraper API), SSRF validation on the URL and every redirect hop
+(http/https, ports 80/443, no credentials, private/reserved/loopback/
+link-local addresses rejected, WordPress `reject_unsafe_urls` as a second
+layer), per-IP rate limit 600/hr + global 6000/hr, 4 MB response cap, text
+content types only. No cookies/credentials are sent upstream — public
+pages only, no login/paywall bypass. An optional token can be set in the
+plugin settings for private clients; leave it empty for the public
+dashboard (a token in public JS would protect nothing — origin + rate
+limits are the controls).
+
+The older standalone PHP backend (`backend-php/scraper-api/index.php`,
+InfinityFree) is kept for reference; its `/index.php?action=fetch` contract
+is still supported if set as a custom Backend API base.
