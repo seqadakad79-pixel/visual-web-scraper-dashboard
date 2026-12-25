@@ -9,11 +9,13 @@ export type Row = Record<string, string>;
 export interface CrawlLog { at: string; level: 'info' | 'warn' | 'error'; message: string; url?: string }
 export interface ClientJob {
   id: string; status: 'running' | 'done' | 'failed' | 'stopped'; createdAt: string;
-  visited: number; matched: number; extracted: number; failed: string[]; rows: Row[]; logs: CrawlLog[]; error?: string;
+  visited: number; discoveryVisited: number; matched: number; extracted: number; failed: string[]; rows: Row[]; logs: CrawlLog[]; error?: string;
 }
 export interface ClientConfig {
   seeds: string[]; urlPatterns: string[]; fields: FieldRule[];
-  maxPages: number; maxDepth: number; concurrency: number; delayMs: number;
+  // maxPages = extraction budget (matched pages to extract). Discovery/listing
+  // pages have their own separate budget and never consume it.
+  maxPages: number; maxDiscoveryPages?: number; maxDepth: number; concurrency: number; delayMs: number;
   sameHostOnly: boolean; respectRobots: boolean; includeSeeds: boolean;
 }
 
@@ -41,6 +43,16 @@ export function matchesUrl(url: string, patterns: string[]): boolean {
   const list = patterns.map((p) => p.trim()).filter(Boolean);
   if (!list.length) return true;
   return list.some((p) => {
+    // Plain path pattern like /video = path-segment match (/video, /video/x),
+    // NOT a substring — so /tag/video-xxx and /videos do not false-match.
+    // Anything with regex syntax is treated as a Regex as before.
+    if (/^\/[A-Za-z0-9/_-]+$/.test(p)) {
+      try {
+        const path = new URL(url).pathname.toLowerCase();
+        const pat = p.toLowerCase().replace(/\/+$/, '');
+        return path === pat || path.startsWith(`${pat}/`);
+      } catch { return false; }
+    }
     try { return new RegExp(p, 'i').test(url); } catch { return url.toLowerCase().includes(p.toLowerCase()); }
   });
 }
@@ -63,32 +75,93 @@ const PROXIES: { name: string; wrap: (u: string) => string; json?: boolean }[] =
   { name: 'direct', wrap: (u) => u },
   { name: 'AllOrigins', wrap: (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}` },
   { name: 'CodeTabs', wrap: (u) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}` },
+  { name: 'cors.lol', wrap: (u) => `https://api.cors.lol/?url=${encodeURIComponent(u)}` },
+  { name: 'corsfix', wrap: (u) => `https://proxy.corsfix.com/?${u}` },
+  { name: 'cors.workers.dev', wrap: (u) => `https://test.cors.workers.dev/?${u}` },
   { name: 'corsproxy.io', wrap: (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}` },
   { name: 'cors.eu.org', wrap: (u) => `https://cors.eu.org/${u}` },
   { name: 'AllOrigins JSON', wrap: (u) => `https://api.allorigins.win/get?url=${encodeURIComponent(u)}`, json: true },
 ];
+export const PROXY_NAMES = PROXIES.map((p) => p.name);
 
-export async function fetchHtml(url: string, fetchImpl: FetchImpl = fetch, timeoutMs = 15000): Promise<FetchResult> {
+// Remember which proxy last worked per host and try it first next time —
+// public proxies are flaky per-target, so this avoids re-trying dead routes.
+const preferredProxy = new Map<string, string>();
+
+export interface FetchOptions { retries?: number; backoffMs?: number }
+const TRANSIENT = /HTTP (408|425|429|5\d\d)|abort|timeout|timed out|failed to fetch|network|empty\/tiny|challenge/i;
+
+export async function fetchHtml(
+  url: string,
+  fetchImpl: FetchImpl = fetch,
+  timeoutMs = 15000,
+  opts: FetchOptions = {},
+): Promise<FetchResult> {
+  const retries = Math.max(0, opts.retries ?? 2);
+  const backoffMs = opts.backoffMs ?? 900;
+  let host = '';
+  try { host = new URL(url).host; } catch { /* keep empty */ }
+  const preferred = preferredProxy.get(host);
+  const ordered = preferred
+    ? [...PROXIES.filter((p) => p.name === preferred), ...PROXIES.filter((p) => p.name !== preferred)]
+    : PROXIES;
   const errors: string[] = [];
-  for (const proxy of PROXIES) {
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-      let text: string;
+  let routes = ordered;
+  for (let round = 0; round <= retries; round++) {
+    const transientRoutes: typeof PROXIES = [];
+    for (const proxy of routes) {
       try {
-        const res = await fetchImpl(proxy.wrap(url), { signal: ctrl.signal });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        text = await res.text();
-      } finally { clearTimeout(timer); }
-      if (proxy.json) {
-        const parsed = JSON.parse(text) as { contents?: string };
-        text = parsed.contents ?? '';
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        let text: string;
+        try {
+          const res = await fetchImpl(proxy.wrap(url), { signal: ctrl.signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          text = await res.text();
+        } finally { clearTimeout(timer); }
+        if (proxy.json) {
+          const parsed = JSON.parse(text) as { contents?: string };
+          text = parsed.contents ?? '';
+        }
+        if (!text || text.length < 50 || !text.includes('<')) throw new Error('empty/tiny response');
+        if (/just a moment|cf-challenge|challenge-platform|attention required/i.test(text.slice(0, 4000))) {
+          throw new Error('bot challenge page');
+        }
+        // Some public proxies return an unrelated site's HTML (hijack/error
+        // page) with HTTP 200 — reject content that clearly isn't the target.
+        if (host) {
+          const canon = text.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)
+            || text.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i);
+          if (canon) {
+            try {
+              const ch = new URL(canon[1], url).host;
+              if (ch !== host && !ch.endsWith(`.${host}`) && !host.endsWith(`.${ch}`)) {
+                throw new Error(`proxy returned different site (${ch})`);
+              }
+            } catch (e) { if (e instanceof Error && e.message.startsWith('proxy returned')) throw e; }
+          }
+          const linkHosts = [...text.matchAll(/href=["']https?:\/\/([^/"'\s]+)/gi)].map((x) => x[1].toLowerCase());
+          if (linkHosts.length >= 8 && !linkHosts.some((h) => h === host || h.endsWith(`.${host}`))) {
+            const counts = new Map<string, number>();
+            for (const h of linkHosts) counts.set(h, (counts.get(h) || 0) + 1);
+            const top = Math.max(...counts.values());
+            if (top / linkHosts.length > 0.8) throw new Error('proxy returned different site (link hosts)');
+          }
+        }
+        if (host) preferredProxy.set(host, proxy.name);
+        return { html: text, via: round > 0 ? `${proxy.name} (retry ${round})` : proxy.name };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        errors.push(`${proxy.name}: ${msg}`);
+        // Only retry routes that failed transiently (rate-limit, 5xx, abort,
+        // network, empty/challenge) — a hard 401/403 route stays dead.
+        if (TRANSIENT.test(msg) || (e instanceof Error && e.name === 'AbortError')) transientRoutes.push(proxy);
       }
-      if (!text || text.length < 50 || !text.includes('<')) throw new Error('empty/tiny response');
-      return { html: text, via: proxy.name };
-    } catch (e) {
-      errors.push(`${proxy.name}: ${e instanceof Error ? e.message : String(e)}`);
     }
+    if (round >= retries || !transientRoutes.length) break;
+    routes = transientRoutes;
+    // Exponential backoff with jitter between rounds (proxy rate limits).
+    await sleep(backoffMs * 2 ** round + Math.random() * 400);
   }
   throw new Error(`All fetch routes failed (${errors.join('; ')})`);
 }
@@ -253,10 +326,23 @@ export function extractRowClient(html: string, pageUrl: string, fields: FieldRul
 export function discoverLinksClient(html: string, pageUrl: string): string[] {
   const doc = parseDoc(html);
   const out = new Set<string>();
-  doc.querySelectorAll('a[href]').forEach((el) => {
-    const n = normalizeUrl(el.getAttribute('href') ?? '', pageUrl);
-    if (n) out.add(n);
+  const add = (raw: string) => {
+    const n = normalizeUrl(raw.replace(/\\\//g, '/').replace(/&amp;/g, '&'), pageUrl);
+    if (!n) return;
+    if (/\.(css|js|mjs|png|jpe?g|gif|webp|svg|ico|mp4|m3u8|mp3|woff2?|ttf|zip|pdf|exe|dmg|msi|apk)(\?|$)/i.test(n)) return;
+    out.add(n);
+  };
+  doc.querySelectorAll('a[href], [data-href], [data-url], [data-link]').forEach((el) => {
+    add(el.getAttribute('href') || el.getAttribute('data-href') || el.getAttribute('data-url') || el.getAttribute('data-link') || '');
   });
+  // URLs embedded in inline JSON / scripts (many listing pages render cards
+  // from a JSON blob instead of plain anchors).
+  const urlRe = /https?:\\?\/\\?\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+/g;
+  let m: RegExpExecArray | null; let guard = 0;
+  while ((m = urlRe.exec(html)) !== null && guard++ < 2000) add(m[0].replace(/["'<>]+$/, ''));
+  const pathRe = /["'](\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]{2,})["']/g;
+  guard = 0;
+  while ((m = pathRe.exec(html)) !== null && guard++ < 2000) add(m[1]);
   return [...out];
 }
 
@@ -286,7 +372,7 @@ export function crawlClient(
 ): CrawlHandle {
   const job: ClientJob = {
     id: uid(), status: 'running', createdAt: new Date().toISOString(),
-    visited: 0, matched: 0, extracted: 0, failed: [], rows: [], logs: [],
+    visited: 0, discoveryVisited: 0, matched: 0, extracted: 0, failed: [], rows: [], logs: [],
   };
   let stopped = false;
   const log = (level: CrawlLog['level'], message: string, url?: string) => {
@@ -300,18 +386,48 @@ export function crawlClient(
     if (!seeds.length) {
       job.status = 'failed'; job.error = 'No valid seed URLs.'; emit(); return job;
     }
+    // Budgets: maxPages counts ONLY matched pages extracted. Discovery
+    // (seed/listing/category/pagination) pages use a separate, larger
+    // budget so they can never starve extraction (the old bug: a 5-page
+    // crawl was eaten by /actors, /tags, /categories before any match).
+    const extractBudget = Math.max(1, config.maxPages || 1);
+    const discoveryBudget = Math.max(
+      seeds.length,
+      config.maxDiscoveryPages ?? Math.min(2000, Math.max(50, extractBudget * 10)),
+    );
     const seedHosts = new Set(seeds.map((s) => new URL(s).host));
     const robotsCache = new Map<string, string[]>();
     const seen = new Set<string>();
-    const queue: { url: string; depth: number; seed: boolean }[] = [];
-    for (const s of seeds) if (!seen.has(s)) { seen.add(s); queue.push({ url: s, depth: 0, seed: true }); }
-    log('info', `Browser mode crawl started: ${seeds.length} seed(s), max ${config.maxPages} pages (via CORS proxy fallbacks)`);
+    interface Item { url: string; depth: number; seed: boolean; extract: boolean; priority: number; seq: number }
+    const queue: Item[] = [];
+    let seq = 0;
+    const LISTING_RE = /(\/(page|category|categories|tags?|actors?|models?|pornstars?|channels?|search|latest|popular|trending|new|top|browse)(\/|$|\?)|[?&](page|filter|sort|order)=)/i;
+    const classify = (url: string, seed: boolean): { extract: boolean; priority: number } => {
+      const isMatch = matchesUrl(url, config.urlPatterns);
+      const extract = isMatch && (!seed || config.includeSeeds);
+      // Matched pages first, then seeds, then listing/pagination pages
+      // (they lead to more matches), then everything else.
+      const priority = extract ? 0 : seed ? 1 : LISTING_RE.test(url) ? 2 : 3;
+      return { extract, priority };
+    };
+    const enqueue = (url: string, depth: number, seed: boolean) => {
+      if (seen.has(url)) return;
+      seen.add(url);
+      const { extract, priority } = classify(url, seed);
+      queue.push({ url, depth, seed, extract, priority, seq: seq++ });
+    };
+    for (const s of seeds) enqueue(s, 0, true);
+    log('info', `Browser mode crawl started: ${seeds.length} seed(s), extract up to ${extractBudget} matched page(s), discovery budget ${discoveryBudget} (matched URLs prioritized, via CORS proxy fallbacks)`);
     emit();
 
     let active = 0;
+    let activeExtract = 0;
+    let activeDiscovery = 0;
+    let extractAttempted = 0;
+    let discoveryAttempted = 0;
     const workers = Math.max(1, Math.min(10, config.concurrency || 3));
 
-    const processOne = async (item: { url: string; depth: number; seed: boolean }) => {
+    const processOne = async (item: Item) => {
       if (config.respectRobots) {
         const origin = new URL(item.url).origin;
         if (!robotsCache.has(origin)) robotsCache.set(origin, await loadRobots(origin, fetchImpl));
@@ -322,52 +438,76 @@ export function crawlClient(
       }
       const { html, via } = await fetchHtml(item.url, fetchImpl);
       job.visited++;
-      const isMatch = matchesUrl(item.url, config.urlPatterns);
-      if (isMatch && (!item.seed || config.includeSeeds)) {
+      if (item.extract) {
         job.matched++;
         job.rows.push(extractRowClient(html, item.url, config.fields));
         job.extracted++;
         log('info', `Extracted via ${via}`, item.url);
       } else {
-        log('info', `Visited via ${via}`, item.url);
+        job.discoveryVisited++;
+        log('info', `Discovery via ${via}`, item.url);
       }
-      if (item.depth < config.maxDepth) {
+      if (item.depth < config.maxDepth && extractAttempted < extractBudget) {
+        let foundMatched = 0;
         for (const link of discoverLinksClient(html, item.url)) {
           if (seen.has(link)) continue;
-          if (config.sameHostOnly && !seedHosts.has(new URL(link).host)) continue;
-          seen.add(link);
-          queue.push({ url: link, depth: item.depth + 1, seed: false });
+          if (config.sameHostOnly) {
+            const h = new URL(link).host;
+            const sameSite = [...seedHosts].some((sh) => h === sh || h.endsWith(`.${sh}`) || sh.endsWith(`.${h}`));
+            if (!sameSite) continue;
+          }
+          if (/\/(wp-admin|wp-content|wp-json|wp-login|cdn-cgi)(\/|$)/i.test(new URL(link).pathname)) continue;
+          if (matchesUrl(link, config.urlPatterns)) foundMatched++;
+          enqueue(link, item.depth + 1, false);
         }
+        if (foundMatched) log('info', `Discovered ${foundMatched} matched URL(s)`, item.url);
       }
       emit();
     };
 
     await new Promise<void>((resolve) => {
+      // *Attempted counts pages already started (incl. in-flight), so it
+      // alone is the budget check — no double-counting of active workers.
+      const eligible = (item: Item) => item.extract
+        ? extractAttempted < extractBudget
+        : discoveryAttempted < discoveryBudget
+          // No point discovering more once the extraction budget is full.
+          && extractAttempted < extractBudget;
       const pump = () => {
         if (stopped) { if (active === 0) resolve(); return; }
-        while (active < workers && queue.length && job.visited + active < config.maxPages) {
-          const item = queue.shift()!;
+        while (active < workers && queue.length) {
+          // Highest priority first (matched > seed > listing > other),
+          // then shallowest depth, then discovery order.
+          queue.sort((a, b) => a.priority - b.priority || a.depth - b.depth || a.seq - b.seq);
+          const idx = queue.findIndex(eligible);
+          if (idx === -1) break;
+          const [item] = queue.splice(idx, 1);
           active++;
+          if (item.extract) { activeExtract++; extractAttempted++; }
+          else { activeDiscovery++; discoveryAttempted++; }
           (async () => {
             try { await processOne(item); }
             catch (e) {
               job.visited++;
+              if (!item.extract) job.discoveryVisited++;
               job.failed.push(item.url);
               log('error', e instanceof Error ? e.message : String(e), item.url);
               emit();
             } finally {
               if (config.delayMs > 0) await sleep(config.delayMs);
-              active--; pump();
+              active--;
+              if (item.extract) activeExtract--; else activeDiscovery--;
+              pump();
             }
           })();
         }
-        if (active === 0 && (!queue.length || job.visited >= config.maxPages)) resolve();
+        if (active === 0 && (!queue.length || !queue.some(eligible))) resolve();
       };
       pump();
     });
 
     job.status = stopped ? 'stopped' : 'done';
-    log('info', `Crawl ${job.status}: visited ${job.visited}, extracted ${job.extracted}, failed ${job.failed.length}`);
+    log('info', `Crawl ${job.status}: visited ${job.visited} (discovery ${job.discoveryVisited}), matched ${job.matched}, extracted ${job.extracted}, failed ${job.failed.length}`);
     emit();
     return job;
   })();

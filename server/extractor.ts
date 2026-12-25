@@ -28,6 +28,16 @@ export function matchesUrl(url: string, patterns: string[]): boolean {
   const list = patterns.map((p) => p.trim()).filter(Boolean);
   if (!list.length) return true;
   return list.some((p) => {
+    // Plain path pattern like /video = path-segment match (/video, /video/x),
+    // NOT a substring — so /tag/video-xxx and /videos do not false-match.
+    // Anything with regex syntax is treated as a Regex as before.
+    if (/^\/[A-Za-z0-9/_-]+$/.test(p)) {
+      try {
+        const path = new URL(url).pathname.toLowerCase();
+        const pat = p.toLowerCase().replace(/\/+$/, '');
+        return path === pat || path.startsWith(`${pat}/`);
+      } catch { return false; }
+    }
     try { return new RegExp(p, 'i').test(url); } catch { return url.toLowerCase().includes(p.toLowerCase()); }
   });
 }

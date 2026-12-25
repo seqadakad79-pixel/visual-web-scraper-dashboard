@@ -7,8 +7,16 @@ Live: https://seqadakad79-pixel.github.io/visual-web-scraper-dashboard/
 
 On GitHub Pages the dashboard runs in **Browser mode** by default: crawling and
 extraction happen in your browser, fetching pages through public CORS proxy
-fallbacks (direct → AllOrigins → CodeTabs → corsproxy.io → cors.eu.org).
+fallbacks (direct → AllOrigins → CodeTabs → cors.lol → corsfix →
+cors.workers.dev → corsproxy.io → cors.eu.org → AllOrigins JSON), with
+automatic retry + exponential backoff on transient proxy failures
+(429/5xx/timeouts) and rejection of proxy responses that belong to a
+different site. The proxy that last worked for a host is tried first.
 No server, install, or Backend API base is needed — leave it blank.
+**Max extracted pages** counts only matched pages; seed/listing/category
+discovery pages use a separate **Discovery budget** (0 = auto) and never
+consume the extraction budget. Matched URLs are always crawled first,
+then listing/pagination pages, then everything else.
 Templates and crawl history are saved in your browser (localStorage).
 Limits: public proxies can be slow or temporarily down (use Retry failed),
 JS-rendered pages may extract less than Playwright, and URLs pass through

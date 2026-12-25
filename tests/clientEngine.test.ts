@@ -85,3 +85,89 @@ test('client crawl discovers, dedupes, extracts matched only', async () => {
   assert.equal(job.rows[0].Title, 'Movie One');
   assert.ok(matchesUrl('https://x.com/watch/1', ['/watch']));
 });
+
+test('matched URLs prioritized; discovery does not consume extraction budget', async () => {
+  const order: string[] = [];
+  const pages: Record<string, string> = {
+    'https://example.com/': `<html><body>${'<a href="/actors">a</a><a href="/tags">t</a><a href="/categories">c</a><a href="/?filter=latest">l</a>'}<a href="/video/one">1</a><a href="/video/two">2</a><a href="/video/three">3</a></body></html>`,
+    'https://example.com/video/one': PAGE,
+    'https://example.com/video/two': PAGE,
+    'https://example.com/video/three': PAGE,
+    'https://example.com/actors': '<html><body>actors listing page with enough text to pass tiny check......</body></html>',
+    'https://example.com/tags': '<html><body>tags listing page with enough text to pass tiny check........</body></html>',
+    'https://example.com/categories': '<html><body>categories listing with enough text to pass tiny check....</body></html>',
+    'https://example.com/?filter=latest': '<html><body>latest listing page with enough text to pass tiny check...</body></html>',
+  };
+  const fakeFetch = async (input: string) => {
+    const url = decodeURIComponent(input.replace('https://api.allorigins.win/raw?url=', ''));
+    if (input.includes('allorigins.win/raw') && pages[url]) { order.push(url); return new Response(pages[url], { status: 200 }); }
+    throw new Error('blocked');
+  };
+  const job = await crawlClient({
+    seeds: ['https://example.com/'], urlPatterns: ['/video'],
+    fields: [{ id: '1', name: 'Title', type: 'og', expression: 'title' }],
+    maxPages: 2, maxDepth: 2, concurrency: 1, delayMs: 0,
+    sameHostOnly: true, respectRobots: false, includeSeeds: false,
+  }, () => {}, fakeFetch as never).done;
+  assert.equal(job.status, 'done');
+  assert.equal(job.extracted, 2); // old bug extracted 0 with a 5-page budget
+  assert.equal(job.discoveryVisited, 1); // only the seed; listings never started
+  assert.deepEqual(order.slice(1), ['https://example.com/video/one', 'https://example.com/video/two']);
+});
+
+test('discovery chain reaches matched page within separate budget', async () => {
+  const pages: Record<string, string> = {
+    'https://example.com/': '<html><body><a href="/categories">c</a></body></html>',
+    'https://example.com/categories': '<html><body><a href="/category/x">x</a> enough text to pass the tiny-response check......</body></html>',
+    'https://example.com/category/x': '<html><body><a href="/watch/one">1</a> enough text to pass the tiny-response check......</body></html>',
+    'https://example.com/watch/one': PAGE,
+  };
+  const fakeFetch = async (input: string) => {
+    const url = decodeURIComponent(input.replace('https://api.allorigins.win/raw?url=', ''));
+    if (input.includes('allorigins.win/raw') && pages[url]) return new Response(pages[url], { status: 200 });
+    throw new Error('blocked');
+  };
+  const job = await crawlClient({
+    seeds: ['https://example.com/'], urlPatterns: ['/watch'],
+    fields: [{ id: '1', name: 'Title', type: 'og', expression: 'title' }],
+    maxPages: 1, maxDepth: 3, concurrency: 1, delayMs: 0,
+    sameHostOnly: true, respectRobots: false, includeSeeds: false,
+  }, () => {}, fakeFetch as never).done;
+  assert.equal(job.extracted, 1);
+  assert.equal(job.discoveryVisited, 3);
+});
+
+test('fetchHtml retries transient proxy failures with backoff', async () => {
+  let allOriginsCalls = 0;
+  const fakeFetch = async (input: string) => {
+    if (input.includes('allorigins.win/raw')) {
+      allOriginsCalls++;
+      if (allOriginsCalls === 1) return new Response('rate limited', { status: 429 });
+      return new Response(PAGE, { status: 200 });
+    }
+    throw new Error('Failed to fetch');
+  };
+  const { via } = await fetchHtml('https://retry.example.com/video/one', fakeFetch as never, 5000, { retries: 2, backoffMs: 1 });
+  assert.ok(via.includes('retry'));
+  assert.equal(allOriginsCalls, 2);
+});
+
+test('fetchHtml rejects proxy responses from a different site', async () => {
+  const hijack = `<html><head><link rel="canonical" href="https://unrelated.example/en/"></head><body>${'<a href="https://unrelated.example/x">x</a>'.repeat(10)} enough text here......</body></html>`;
+  const fakeFetch = async (input: string) => {
+    if (input.includes('allorigins.win/raw')) return new Response(hijack, { status: 200 });
+    if (input.includes('codetabs')) return new Response(PAGE, { status: 200 });
+    throw new Error('blocked');
+  };
+  const { via, html } = await fetchHtml('https://target.example.com/video/one', fakeFetch as never, 5000, { retries: 0 });
+  assert.equal(via, 'CodeTabs');
+  assert.ok(html.includes('Movie One'));
+});
+
+test('plain path patterns match segments, not substrings', () => {
+  assert.ok(matchesUrl('https://x.com/video/one', ['/video']));
+  assert.ok(matchesUrl('https://x.com/video', ['/video']));
+  assert.ok(!matchesUrl('https://x.com/tag/video-xxx', ['/video']));
+  assert.ok(!matchesUrl('https://x.com/videos/one', ['/video']));
+  assert.ok(matchesUrl('https://x.com/any-slug-here', ['^https://x\\.com/[a-z0-9-]{5,}$']));
+});

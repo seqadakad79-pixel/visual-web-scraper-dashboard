@@ -6,7 +6,7 @@ type ExtractType = 'css' | 'xpath' | 'regex' | 'jsonld' | 'meta' | 'og' | 'attri
 interface FieldRule { id: string; name: string; type: ExtractType; expression: string; attribute?: string; multiple?: boolean; separator?: string; regexGroup?: number; regexFlags?: string }
 interface Row { [k: string]: string }
 interface Column { key: string; label: string; visible: boolean }
-interface Job { id: string; status: string; createdAt: string; visited: number; matched: number; extracted: number; failed: string[]; rows: Row[]; logs: { at: string; level: string; message: string; url?: string }[]; error?: string; config?: unknown }
+interface Job { id: string; status: string; createdAt: string; visited: number; discoveryVisited?: number; matched: number; extracted: number; failed: string[]; rows: Row[]; logs: { at: string; level: string; message: string; url?: string }[]; error?: string; config?: unknown }
 interface Template { id: string; name: string; config: Record<string, unknown> }
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -37,6 +37,7 @@ export default function App() {
   const [fields, setFields] = useState<FieldRule[]>(DEFAULT_FIELDS);
   const [mode, setMode] = useState<'cheerio' | 'playwright'>('cheerio');
   const [maxPages, setMaxPages] = useState(500);
+  const [maxDiscoveryPages, setMaxDiscoveryPages] = useState(0); // 0 = auto (10x extracted, min 50)
   const [maxDepth, setMaxDepth] = useState(3);
   const [concurrency, setConcurrency] = useState(5);
   const [delayMs, setDelayMs] = useState(250);
@@ -60,9 +61,9 @@ export default function App() {
   const config = useMemo(() => ({
     seeds: seeds.split('\n').map((s) => s.trim()).filter(Boolean),
     urlPatterns: patterns.split('\n').map((s) => s.trim()).filter(Boolean),
-    fields, mode, maxPages, maxDepth, concurrency, delayMs,
+    fields, mode, maxPages, maxDiscoveryPages: maxDiscoveryPages > 0 ? maxDiscoveryPages : undefined, maxDepth, concurrency, delayMs,
     sameHostOnly: sameHost, respectRobots: robots, includeSeeds,
-  }), [seeds, patterns, fields, mode, maxPages, maxDepth, concurrency, delayMs, sameHost, robots, includeSeeds]);
+  }), [seeds, patterns, fields, mode, maxPages, maxDiscoveryPages, maxDepth, concurrency, delayMs, sameHost, robots, includeSeeds]);
 
   useEffect(() => { localStorage.setItem('apiBase', apiBase); }, [apiBase]);
   useEffect(() => {
@@ -168,7 +169,7 @@ export default function App() {
     const c = t.config as typeof config;
     setSeeds((c.seeds || []).join('\n')); setPatterns((c.urlPatterns || []).join('\n'));
     setFields(c.fields || DEFAULT_FIELDS); setMode(c.mode || 'cheerio');
-    setMaxPages(c.maxPages || 500); setMaxDepth(c.maxDepth ?? 3); setConcurrency(c.concurrency || 5);
+    setMaxPages(c.maxPages || 500); setMaxDiscoveryPages(c.maxDiscoveryPages || 0); setMaxDepth(c.maxDepth ?? 3); setConcurrency(c.concurrency || 5);
     setDelayMs(c.delayMs || 0); setSameHost(c.sameHostOnly !== false); setRobots(c.respectRobots !== false);
     setIncludeSeeds(!!c.includeSeeds); setNotice(`Template "${t.name}" loaded.`);
   };
@@ -209,7 +210,7 @@ export default function App() {
     return prev.filter((r) => { const k = (r['Video URL'] || r['Source URL'] || JSON.stringify(r)).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
   });
 
-  const progress = job ? Math.min(100, Math.round((job.visited / Math.max(1, maxPages)) * 100)) : 0;
+  const progress = job ? Math.min(100, Math.round((job.extracted / Math.max(1, maxPages)) * 100)) : 0;
 
   return (
     <div className="min-h-screen">
@@ -246,7 +247,8 @@ export default function App() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div><label>Engine</label><select value={mode} onChange={(e) => setMode(e.target.value as never)}>
                 <option value="cheerio">Cheerio (fast)</option><option value="playwright">Playwright (JS pages, backend only)</option></select></div>
-              <div><label>Max pages</label><input type="number" value={maxPages} onChange={(e) => setMaxPages(+e.target.value)} /></div>
+              <div><label>Max extracted pages (matched only)</label><input type="number" value={maxPages} onChange={(e) => setMaxPages(+e.target.value)} /></div>
+              <div><label>Discovery budget (0 = auto)</label><input type="number" value={maxDiscoveryPages} onChange={(e) => setMaxDiscoveryPages(+e.target.value)} /></div>
               <div><label>Max depth</label><input type="number" value={maxDepth} onChange={(e) => setMaxDepth(+e.target.value)} /></div>
               <div><label>Concurrency</label><input type="number" value={concurrency} onChange={(e) => setConcurrency(+e.target.value)} /></div>
               <div><label>Delay ms / page</label><input type="number" value={delayMs} onChange={(e) => setDelayMs(+e.target.value)} /></div>
@@ -263,7 +265,7 @@ export default function App() {
             {job && (
               <div className="grid gap-2 text-sm">
                 <div className="flex justify-between"><span>Status: <b className="text-cyan-300">{job.status}</b></span>
-                  <span>Visited {job.visited} · Matched {job.matched} · Extracted {job.extracted} · Failed {job.failed.length}</span></div>
+                  <span>Visited {job.visited} · Discovery {job.discoveryVisited || 0} · Matched {job.matched} · Extracted {job.extracted} · Failed {job.failed.length}</span></div>
                 <div className="h-3 bg-slate-800 rounded-full overflow-hidden"><div className="h-full bg-cyan-400 transition-all" style={{ width: `${job.status === 'running' ? progress : 100}%` }} /></div>
                 {job.error && <p className="text-rose-400">{job.error}</p>}
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 h-44 overflow-auto font-mono text-xs">
