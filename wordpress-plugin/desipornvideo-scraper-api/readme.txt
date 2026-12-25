@@ -4,7 +4,7 @@ Tags: rest api, scraper, fetch proxy, cors
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -58,3 +58,6 @@ Protection built in:
   (saved settings can no longer lock it out), origin normalization
   (case/default-port/path), Referer fallback if Origin is stripped,
   token OR allowed origin, health reports received_origin/origin_allowed.
+
+= 1.0.4 =
+* Client identified by ?client=visual-web-scraper-dashboard query param (no custom header/preflight), CORS *.

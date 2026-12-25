@@ -248,7 +248,7 @@ test('backend base defaults to WordPress Scraper API on desipornvideo.com', () =
   assert.ok(LEGACY_BACKEND_BASES.includes('https://desi4k.page.gd/scraper-api'));
   assert.equal(
     buildBackendFetchUrl(DEFAULT_BACKEND_BASE, 'https://example.com/movie/one?a=1&b=2'),
-    'https://desipornvideo.com/wp-json/scraper/v1/fetch?url=https%3A%2F%2Fexample.com%2Fmovie%2Fone%3Fa%3D1%26b%3D2',
+    'https://desipornvideo.com/wp-json/scraper/v1/fetch?client=visual-web-scraper-dashboard&url=https%3A%2F%2Fexample.com%2Fmovie%2Fone%3Fa%3D1%26b%3D2',
   );
   // Legacy standalone PHP backend bases keep the old contract.
   assert.equal(
@@ -264,6 +264,6 @@ test('fetchHtml backend-only uses WordPress fetch endpoint first', async () => {
     return new Response(PAGE, { status: 200 });
   };
   const { via } = await fetchHtml('https://example.com/movie/one', fakeFetch as never, 15000, { backendOnly: true, retries: 0 });
-  assert.equal(via, 'Own backend');
-  assert.deepEqual(seen, ['https://desipornvideo.com/wp-json/scraper/v1/fetch?url=https%3A%2F%2Fexample.com%2Fmovie%2Fone']);
+  assert.equal(via, 'DesiPornVideo API');
+  assert.deepEqual(seen, ['https://desipornvideo.com/wp-json/scraper/v1/fetch?client=visual-web-scraper-dashboard&url=https%3A%2F%2Fexample.com%2Fmovie%2Fone']);
 });

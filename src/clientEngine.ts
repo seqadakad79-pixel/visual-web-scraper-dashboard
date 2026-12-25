@@ -164,7 +164,7 @@ export const LEGACY_BACKEND_BASES = [
 export function buildBackendFetchUrl(backendBase: string, url: string): string {
   const base = backendBase.replace(/\/$/, '');
   return base.includes('/wp-json/')
-    ? `${base}/fetch?url=${encodeURIComponent(url)}`
+    ? `${base}/fetch?client=visual-web-scraper-dashboard&url=${encodeURIComponent(url)}`
     : `${base}/index.php?action=fetch&url=${encodeURIComponent(url)}`;
 }
 const TRANSIENT = /HTTP (408|425|429|5\d\d)|abort|timeout|timed out|failed to fetch|network|empty\/tiny|challenge/i;
@@ -180,7 +180,7 @@ export async function fetchHtml(
   let host = '';
   try { host = new URL(url).host; } catch { /* keep empty */ }
   const backendBase = (opts.backendBase ?? DEFAULT_BACKEND_BASE).replace(/\/$/, '');
-  const own: ProxyRoute[] = backendBase ? [{ name: 'DesiPornVideo API', timeoutMs: 35000, headers: { 'X-Scraper-Client': 'visual-web-scraper-dashboard' }, init: { mode: 'cors', credentials: 'omit', cache: 'no-store' }, wrap: (u) => buildBackendFetchUrl(backendBase, u) }] : [];
+  const own: ProxyRoute[] = backendBase ? [{ name: 'DesiPornVideo API', timeoutMs: 35000, init: { mode: 'cors', credentials: 'omit', cache: 'no-store' }, wrap: (u) => buildBackendFetchUrl(backendBase, u) }] : [];
   const allRoutes = opts.backendOnly ? own : [...own, ...PROXIES];
   const preferred = preferredProxy.get(host);
   const ordered = preferred && !opts.backendOnly
